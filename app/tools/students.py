@@ -20,6 +20,10 @@ def render_student(s: dict) -> dict:
             "description": "Optional name or part of a name to filter by, e.g. 'aarav'.",
         }
     },
+    examples=[
+        {"name": "aarav"},
+        {}
+    ],
 )
 def list_students(store, caller, args):
     students = [store.students[i] for i in caller.student_ids]

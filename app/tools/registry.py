@@ -9,17 +9,20 @@ from ..schema import validate
 TOOLS: dict[str, dict] = {}  # name -> {"name", "description", "input_schema", "handler"}
 
 
-def tool(name, description, properties, required=()):
+def tool(name, description, properties, required=(), examples=None):
     def register(fn):
+        schema = {
+            "type": "object",
+            "properties": properties,
+            "required": list(required),
+            "additionalProperties": False,
+        }
+        if examples:
+            schema["examples"] = examples
         TOOLS[name] = {
             "name": name,
             "description": " ".join(description.split()),
-            "input_schema": {
-                "type": "object",
-                "properties": properties,
-                "required": list(required),
-                "additionalProperties": False,
-            },
+            "input_schema": schema,
             "handler": fn,
         }
         return fn

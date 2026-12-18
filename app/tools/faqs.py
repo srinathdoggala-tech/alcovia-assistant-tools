@@ -64,6 +64,11 @@ def search(faqs: list, query: str) -> list:
     {"query": {"type": "string", "minLength": 1, "maxLength": 300,
                "description": "The question in plain words, e.g. 'how long is a mentor session'."}},
     required=["query"],
+    examples=[
+        {"query": "how long is a mentor session"},
+        {"query": "what is the refund policy"},
+        {"query": "can we move Thursday's session"},
+    ],
 )
 def search_faqs(store, caller, args):
     if "query" not in args:

@@ -20,8 +20,11 @@ def snapshot(store):
                        "tasks": store.tasks, "feedback": store.feedback, "resched": store.reschedules}, sort_keys=True)
 
 
-def move(call, session_id, when, caller="P014", role="parent"):
-    return call("reschedule_session", caller, role, session_id=session_id, new_datetime=when)
+def move(call, session_id, when, caller="P014", role="parent", idempotency_key=None):
+    args = {"session_id": session_id, "new_datetime": when}
+    if idempotency_key:
+        args["idempotency_key"] = idempotency_key
+    return call("reschedule_session", caller, role, **args)
 
 
 @pytest.mark.parametrize("tool", ["reschedule_session", "escalate_to_coach", "log_feedback"])
@@ -301,6 +304,10 @@ def test_simultaneous_moves_into_the_same_mentor_slot_only_one_wins(call, store)
 
 # =================================================================== escalate
 def esc(call, caller, role, **args):
+    # Extract idempotency_key if present
+    idempotency_key = args.pop("idempotency_key", None)
+    if idempotency_key:
+        args["idempotency_key"] = idempotency_key
     return call("escalate_to_coach", caller, role, **args)
 
 
@@ -387,6 +394,9 @@ def test_escalate_logs_enough_to_audit(call, store):
 
 # ================================================================ log_feedback
 def fb(call, caller, role, **args):
+    idempotency_key = args.pop("idempotency_key", None)
+    if idempotency_key:
+        args["idempotency_key"] = idempotency_key
     return call("log_feedback", caller, role, **args)
 
 
@@ -471,3 +481,62 @@ def test_monthly_limit_counts_the_month_of_the_request_not_of_the_new_date(call,
         assert move(call, sid, when, "ST006", "teen")["ok"]
     r = move(call, "S901", "2027-01-08T17:00:00+05:30", "ST006", "teen")
     assert code(r) == "invalid_request" and "limit" in r["error"]["message"]
+
+
+# ============================================================ idempotency
+def test_reschedule_idempotency_key_prevents_duplicate(call, store):
+    """Same idempotency key returns cached result without re-applying."""
+    key = "idem-reschedule-001"
+    # First call
+    r1 = move(call, "S005", "2026-12-28T17:30:00+05:30", idempotency_key=key)
+    assert r1["ok"]
+    # Second call with same key - should return cached result
+    r2 = move(call, "S005", "2026-12-28T17:30:00+05:30", idempotency_key=key)
+    assert r2["ok"]
+    assert r1 == r2
+    # Log should only have ONE entry
+    assert len(log_lines(store)) == 1
+
+
+def test_escalate_idempotency_key_prevents_duplicate(call, store):
+    """Same idempotency key returns cached result without re-applying."""
+    key = "idem-escalate-001"
+    r1 = esc(call, "P001", "parent", student_id="ST001", reason="other", summary="First", idempotency_key=key)
+    assert r1["ok"]
+    r2 = esc(call, "P001", "parent", student_id="ST001", reason="other", summary="First", idempotency_key=key)
+    assert r2["ok"]
+    assert r1 == r2
+    # Log should only have ONE entry
+    assert len(log_lines(store)) == 1
+
+
+def test_feedback_idempotency_key_prevents_duplicate(call, store):
+    """Same idempotency key returns cached result without re-applying."""
+    key = "idem-feedback-001"
+    r1 = fb(call, "ST010", "teen", student_id="ST010", text="Great!", idempotency_key=key)
+    assert r1["ok"]
+    r2 = fb(call, "ST010", "teen", student_id="ST010", text="Great!", idempotency_key=key)
+    assert r2["ok"]
+    assert r1 == r2
+    # Log should only have ONE entry
+    assert len(log_lines(store)) == 1
+
+
+def test_different_idempotency_keys_create_separate_entries(call, store):
+    """Different keys create separate log entries."""
+    # Use different sessions to avoid conflicts
+    move(call, "S005", "2026-12-28T17:30:00+05:30", idempotency_key="key-1")
+    move(call, "S067", "2026-12-29T17:30:00+05:30", idempotency_key="key-2")
+    # Should have 2 log entries (two different reschedules)
+    assert len(log_lines(store)) == 2
+
+
+def test_idempotency_key_reset_on_store_reset(call, store):
+    """Idempotency keys are cleared on reset."""
+    key = "idem-reset-001"
+    move(call, "S005", "2026-12-28T17:30:00+05:30", idempotency_key=key)
+    store.reset()
+    # After reset, same key should work again (new log entry)
+    r = move(call, "S005", "2026-12-28T17:30:00+05:30", idempotency_key=key)
+    assert r["ok"]
+    assert len(log_lines(store)) == 1

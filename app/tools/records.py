@@ -20,6 +20,7 @@ DATE_FORMAT = {"type": "string", "pattern": r"\d{4}-\d{2}-\d{2}"}
     or does not exist; forbidden if the caller may not see this student.""",
     {"student_id": student_id_property()},
     required=["student_id"],
+    examples=[{"student_id": "ST001"}],
 )
 def get_roadmap(store, caller, args):
     student = require_student(store, caller, args.get("student_id"))
@@ -74,6 +75,11 @@ def render_session(s: dict) -> dict:
                    "description": "Optional. 'upcoming' or 'past'. Omit for all sessions."},
     },
     required=["student_id"],
+    examples=[
+        {"student_id": "ST001", "status": "upcoming"},
+        {"student_id": "ST001", "status": "past"},
+        {"student_id": "ST001"}
+    ],
 )
 def list_sessions(store, caller, args):
     student = require_student(store, caller, args.get("student_id"))
@@ -108,6 +114,10 @@ def _parse_day(name, value):
         "to": {**DATE_FORMAT, "description": "Optional last day, inclusive, YYYY-MM-DD."},
     },
     required=["student_id"],
+    examples=[
+        {"student_id": "ST001"},
+        {"student_id": "ST001", "from": "2026-11-01", "to": "2026-11-30"},
+    ],
 )
 def get_progress(store, caller, args):
     student = require_student(store, caller, args.get("student_id"))

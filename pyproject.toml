@@ -41,3 +41,9 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 addopts = "-q"
 testpaths = ["tests"]
+
+[tool.mutmut]
+source_paths = ["app/"]
+backup = false
+runner = "python -m pytest -x -q"
+pytest_add_cli_args_test_selection = ["tests/"]

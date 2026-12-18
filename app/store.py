@@ -65,18 +65,45 @@ class Store:
             self.faqs = _current_faqs(self._read("faqs.json"))
             # Mutable state written by the action tools.
             self.tasks, self.feedback, self.reschedules = [], [], []
+            self.idempotency_keys = {}  # key -> (action, result, timestamp)
             self.actions_log.write_text("", encoding="utf-8")
 
     # ------------------------------------------------------------------ actions
     def next_id(self, prefix: str, items: list) -> str:
         return f"{prefix}-{len(items) + 1:04d}"
 
-    def commit(self, action: str, caller, args: dict, result: dict, apply):
+    def check_idempotency(self, key: str) -> tuple[bool, dict | None]:
+        """Check if idempotency key exists. Returns (exists, previous_result)."""
+        if key in self.idempotency_keys:
+            entry = self.idempotency_keys[key]
+            return True, entry["result"]
+        return False, None
+
+    def store_idempotency(self, key: str, action: str, result: dict):
+        """Store idempotency key with action and result."""
+        self.idempotency_keys[key] = {
+            "action": action,
+            "result": result,
+            "timestamp": self.now.isoformat(),
+        }
+
+    def commit(self, action: str, caller, args: dict, result: dict, apply, idempotency_key: str | None = None):
         """The one way an action takes effect. The audit line is written first and the in-memory change
         (`apply`, plain assignments that cannot fail) only after it succeeded. If the log cannot be
-        written nothing has changed, so the error the caller sees is true and a retry is safe."""
+        written nothing has changed, so the error the caller sees is true and a retry is safe.
+
+        If idempotency_key is provided and already exists, returns previous result without re-applying.
+        """
+        if idempotency_key:
+            exists, prev_result = self.check_idempotency(idempotency_key)
+            if exists:
+                return prev_result  # Return cached result, don't re-apply
+
         self.log_action(action, caller.caller_id, caller.role, args, result)
         apply()
+
+        if idempotency_key:
+            self.store_idempotency(idempotency_key, action, result)
 
     def log_action(self, action: str, caller_id: str, role: str, args: dict, result: dict):
         record = {
