@@ -304,7 +304,6 @@ def test_simultaneous_moves_into_the_same_mentor_slot_only_one_wins(call, store)
 
 # =================================================================== escalate
 def esc(call, caller, role, **args):
-    # Extract idempotency_key if present
     idempotency_key = args.pop("idempotency_key", None)
     if idempotency_key:
         args["idempotency_key"] = idempotency_key
@@ -473,14 +472,54 @@ def test_if_the_audit_log_cannot_be_written_nothing_changes_and_a_retry_works(ca
     assert len(log_lines(store)) == 1
 
 
-def test_monthly_limit_counts_the_month_of_the_request_not_of_the_new_date(call, store):
-    """Documented decision: moving sessions into January still uses up December's allowance."""
+def test_monthly_limit_enforced_per_target_calendar_month(call, store):
+    """4 distinct sessions into the same target calendar month (January) fail on the 4th."""
     add_session(store, "S003", "S901", "2026-12-27T10:00:00+05:30")
-    for sid, when in (("S003", "2027-01-05T17:00:00+05:30"), ("S004", "2027-01-06T17:00:00+05:30"),
-                      ("S036", "2027-01-07T17:00:00+05:30")):
+    for sid, when in (
+        ("S003", "2027-01-05T17:00:00+05:30"),
+        ("S004", "2027-01-06T17:00:00+05:30"),
+        ("S036", "2027-01-07T17:00:00+05:30"),
+    ):
         assert move(call, sid, when, "ST006", "teen")["ok"]
     r = move(call, "S901", "2027-01-08T17:00:00+05:30", "ST006", "teen")
     assert code(r) == "invalid_request" and "limit" in r["error"]["message"]
+
+
+def test_monthly_limit_counts_target_calendar_month_independently(call, store):
+    """3 distinct sessions rescheduled into December do not consume January's quota."""
+    add_session(store, "S003", "S901", "2026-12-25T10:00:00+05:30")
+    for sid, when in (
+        ("S003", "2026-12-26T10:00:00+05:30"),
+        ("S004", "2026-12-27T10:00:00+05:30"),
+        ("S036", "2026-12-28T10:00:00+05:30"),
+    ):
+        assert move(call, sid, when, "ST006", "teen")["ok"]
+    # Moving S901 into January has 0/3 reschedules in 2027-01 and succeeds.
+    r = move(call, "S901", "2027-01-05T10:00:00+05:30", "ST006", "teen")
+    assert r["ok"], r
+
+
+def test_s068_remains_scheduled_with_warning_and_can_reschedule_out(call):
+    """S068 in winter break stays scheduled with a read warning so ST015 can move it."""
+    listed = call("list_sessions", "P015", "parent", student_id="ST015", status="upcoming")
+    assert listed["ok"]
+    s068_rows = [s for s in listed["data"]["sessions"] if s["session_id"] == "S068"]
+    assert len(s068_rows) == 1
+    assert s068_rows[0]["status"] == "scheduled"
+    assert "warnings" in s068_rows[0] and any("winter break" in w.lower() for w in s068_rows[0]["warnings"])
+
+    # Normal non-break sessions must not attach a warnings field
+    s001_listed = call("list_sessions", "P001", "parent", student_id="ST001", status="upcoming")
+    assert all("warnings" not in s for s in s001_listed["data"]["sessions"])
+
+    # Moving S068 to another winter-break slot fails
+    bad = move(call, "S068", "2027-01-02T17:00:00+05:30", "P015", "parent")
+    assert code(bad) == "invalid_request"
+
+    # Moving S068 out of winter break succeeds and clears the warning
+    good = move(call, "S068", "2027-01-05T17:00:00+05:30", "P015", "parent")
+    assert good["ok"], good
+    assert "warnings" not in good["data"]["session"]
 
 
 # ============================================================ idempotency
@@ -540,3 +579,61 @@ def test_idempotency_key_reset_on_store_reset(call, store):
     r = move(call, "S005", "2026-12-28T17:30:00+05:30", idempotency_key=key)
     assert r["ok"]
     assert len(log_lines(store)) == 1
+
+
+def test_idempotency_key_isolated_across_callers(call, store):
+    """A caller reusing another caller's idempotency_key never receives their private data."""
+    shared_key = "shared-caller-key"
+    r_p014 = move(call, "S005", "2026-12-28T17:30:00+05:30", "P014", "parent", idempotency_key=shared_key)
+    assert r_p014["ok"]
+
+    # Unauthorized probe targeting ST014's S005 with the same key must be forbidden (never replay S005)
+    probe = move(call, "S005", "2026-12-28T17:30:00+05:30", "P001", "parent", idempotency_key=shared_key)
+    assert code(probe) == "forbidden"
+
+    # Authorized call by P001 on P001's own session S001 with the same key executes independently
+    r_p001 = move(call, "S001", "2026-12-28T17:30:00+05:30", "P001", "parent", idempotency_key=shared_key)
+    assert r_p001["ok"], r_p001
+    assert r_p001["data"]["session"]["session_id"] == "S001"
+    assert r_p001["data"]["session"]["student_id"] == "ST001"
+    assert len(log_lines(store)) == 2
+
+
+def test_idempotency_key_isolated_across_tools(call, store):
+    """Same caller (and other callers) using the same key across different tools never collide."""
+    shared_key = "cross-tool-key"
+    r_esc = esc(call, "P001", "parent", student_id="ST001", reason="other", summary="Check-in", idempotency_key=shared_key)
+    assert r_esc["ok"]
+
+    # Same caller calling log_feedback with the same key runs log_feedback, not escalate replay
+    r_fb_same = fb(call, "P001", "parent", student_id="ST001", text="Good progress", idempotency_key=shared_key)
+    assert r_fb_same["ok"], r_fb_same
+    assert "feedback_id" in r_fb_same["data"]["feedback"]
+    assert "task" not in r_fb_same["data"]
+
+    # Other caller targeting their own student with the same key is also isolated
+    r_fb_other = fb(call, "P009", "parent", student_id="ST009", text="Great work", idempotency_key=shared_key)
+    assert r_fb_other["ok"], r_fb_other
+    assert r_fb_other["data"]["feedback"]["student_id"] == "ST009"
+    assert len(log_lines(store)) == 3
+
+
+def test_idempotency_key_rejects_mismatched_arguments(call, store):
+    """Reusing an idempotency_key for the same caller+tool with different arguments fails safely."""
+    key = "mismatch-key"
+    r1 = move(call, "S005", "2026-12-28T17:30:00+05:30", idempotency_key=key)
+    assert r1["ok"]
+
+    r2 = move(call, "S005", "2026-12-29T17:30:00+05:30", idempotency_key=key)
+    assert code(r2) == "invalid_request"
+    assert "different arguments" in r2["error"]["message"]
+    assert len(log_lines(store)) == 1
+
+
+def test_omitted_idempotency_key_never_deduplicates(call, store):
+    """Calls without idempotency_key always execute normally."""
+    r1 = fb(call, "ST010", "teen", student_id="ST010", text="Note 1")
+    r2 = fb(call, "ST010", "teen", student_id="ST010", text="Note 2")
+    assert r1["ok"] and r2["ok"]
+    assert r1["data"]["feedback"]["feedback_id"] != r2["data"]["feedback"]["feedback_id"]
+    assert len(log_lines(store)) == 2

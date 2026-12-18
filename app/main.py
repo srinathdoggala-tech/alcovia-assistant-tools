@@ -1,224 +1,278 @@
+"""FastAPI entrypoint, streaming body limiter, rate limiting, and DI app factory."""
+import hmac
 import json
+import threading
 import time
+from collections import OrderedDict
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
-from collections import defaultdict
+from typing import Any
 
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from . import config
 from .store import Store
 from .tools import call_tool, describe_tools
 
-# Try to import observability (optional dependency)
 try:
     from .observability import (
         ObservabilityMiddleware,
-        setup_logging,
         create_health_router,
+        setup_logging,
     )
     OBSERVABILITY_AVAILABLE = True
-    logger = setup_logging("INFO")
-except ImportError:
-    OBSERVABILITY_AVAILABLE = False
+    logger = setup_logging(config.LOG_LEVEL)
+except ImportError:  # pragma: no cover
     import logging
+
+    OBSERVABILITY_AVAILABLE = False
     logger = logging.getLogger("alcovia")
     logging.basicConfig(level=logging.INFO)
 
+MAX_BODY_BYTES = config.MAX_BODY_BYTES
+_RATE_LIMIT_EXEMPT_PATHS = frozenset({"/health/live", "/health/ready", "/metrics"})
 
-# Simple in-memory rate limiter (token bucket)
+
 class RateLimiter:
-    def __init__(self, requests_per_minute: int = 60):
+    """Thread-safe, bounded-memory sliding-window rate limiter."""
+
+    def __init__(self, requests_per_minute: int = 60, max_buckets: int = 10_000) -> None:
         self.requests_per_minute = requests_per_minute
-        self.buckets = defaultdict(list)
+        self.max_buckets = max_buckets
+        self.buckets: OrderedDict[str, list[float]] = OrderedDict()
+        self._lock = threading.Lock()
 
-    def is_allowed(self, key: str) -> bool:
-        now = time.time()
-        minute_ago = now - 60
-        # Clean old entries
-        self.buckets[key] = [t for t in self.buckets[key] if t > minute_ago]
-        if len(self.buckets[key]) < self.requests_per_minute:
-            self.buckets[key].append(now)
+    def is_allowed(self, key: str, now_ts: float | None = None) -> bool:
+        now = time.monotonic() if now_ts is None else now_ts
+        minute_ago = now - 60.0
+        with self._lock:
+            timestamps = self.buckets.get(key)
+            if timestamps is not None:
+                timestamps = [t for t in timestamps if t > minute_ago]
+                self.buckets.move_to_end(key)
+            else:
+                timestamps = []
+            if len(timestamps) >= self.requests_per_minute:
+                self.buckets[key] = timestamps
+                return False
+            timestamps.append(now)
+            self.buckets[key] = timestamps
+            while len(self.buckets) > self.max_buckets:
+                self.buckets.popitem(last=False)
             return True
-        return False
+
+    def reset(self) -> None:
+        with self._lock:
+            self.buckets.clear()
 
 
-rate_limiter = RateLimiter(requests_per_minute=60)
+async def _read_body_limited(request: Request, max_bytes: int = MAX_BODY_BYTES) -> bytes | None:
+    """Read request body up to max_bytes while streaming; return None if exceeded."""
+    cached = getattr(request.state, "raw_body", None)
+    if cached is not None:
+        return cached
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    """Application lifespan handler."""
-    logger.info("Application starting up")
-    yield
-    logger.info("Application shutting down")
-
-
-app = FastAPI(
-    title="Alcovia Assistant Tools API",
-    version="1.0.0",
-    description="""
-**Alcovia Assistant Tool Layer** - Eight tools for an AI assistant serving teens, parents, and coaches.
-
-## Authentication
-All tool calls require `caller_id` and `role` (teen/parent/coach) in the request body. The API validates identity against the student/parent/coach directories.
-
-## Error Handling
-All endpoints return `{ok: true, data: {...}}` on success or `{ok: false, error: {code, message}}` on failure.
-Error codes: `forbidden`, `not_found`, `invalid_request`, `needs_clarification`.
-
-## Idempotency
-Mutation tools (`reschedule_session`, `escalate_to_coach`, `log_feedback`) accept optional `idempotency_key` parameter.
-Repeated calls with the same key return the cached result without re-executing the action.
-
-## Rate Limiting
-All endpoints enforce a 1MB request body limit to prevent DoS.
-Rate limited to 60 requests per minute per caller.
-""",
-    contact={"name": "Alcovia Engineering", "email": "engineering@alcovia.example"},
-    license_info={"name": "MIT"},
-    lifespan=lifespan,
-)
-
-# Initialize store
-store = Store()
-
-# Rate limiting middleware
-@app.middleware("http")
-async def rate_limit_middleware(request: Request, call_next):
-    # Extract caller_id for rate limiting
-    body = await request.body()
-    if body:
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
         try:
-            body_json = json.loads(body)
-            caller_id = body_json.get("caller_id", "unknown")
-        except Exception:
-            caller_id = "unknown"
-    else:
-        caller_id = "unknown"
+            if int(content_length) > max_bytes:
+                return None
+        except ValueError:
+            pass
 
-    rate_key = f"{caller_id}:{request.url.path}"
-    if not rate_limiter.is_allowed(rate_key):
-        return JSONResponse(
-            {"ok": False, "error": {"code": "invalid_request", "message": "Rate limit exceeded. Maximum 60 requests per minute."}},
-            status_code=200
-        )
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > max_bytes:
+            return None
+        chunks.append(chunk)
 
-    # Re-create request with body for downstream handlers
-    async def receive():
-        return {"type": "http.request", "body": body, "more_body": False}
-    request._receive = receive
-
-    response = await call_next(request)
-    return response
+    raw = b"".join(chunks)
+    request.state.raw_body = raw
+    return raw
 
 
-# Add observability middleware if available
-if OBSERVABILITY_AVAILABLE:
+def _extract_caller_rate_key(client_ip: str, raw_body: bytes | None) -> str | None:
+    """Extract per-(ip, caller_id) rate key only when body has a string caller_id."""
+    if not raw_body:
+        return None
     try:
-        from .observability import ObservabilityMiddleware, setup_logging
-        obs_logger = setup_logging("INFO")
-        app.add_middleware(ObservabilityMiddleware, logger=obs_logger)
-    except ImportError:
-        pass
+        parsed = json.loads(raw_body)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    caller_id = parsed.get("caller_id")
+    role = parsed.get("role")
+    if isinstance(caller_id, str) and caller_id.strip():
+        role_str = role.strip() if isinstance(role, str) else ""
+        return f"caller:{client_ip}:{role_str}:{caller_id.strip()}"
+    return None
 
-# Initialize store
+
 store = Store()
-
-# Include health router with metrics endpoint
-if OBSERVABILITY_AVAILABLE:
-    health_router = create_health_router(store)
-    app.include_router(health_router)
+rate_limiter = RateLimiter(requests_per_minute=config.RATE_LIMIT_PER_MINUTE)
 
 
-# Health check endpoints (always available)
-@app.get("/health/live", tags=["health"])
-async def liveness():
-    """Kubernetes liveness probe - returns 200 if process is alive."""
-    return {"status": "alive", "timestamp": datetime.utcnow().isoformat() + "Z"}
+def create_app(
+    store_instance: Store | None = None,
+    caller_rate_limit: int = config.RATE_LIMIT_PER_MINUTE,
+    ip_rate_limit: int = config.IP_RATE_LIMIT_PER_MINUTE,
+) -> FastAPI:
+    """Build a FastAPI application with clean DI support and zero import-time side effects."""
+    caller_limiter = rate_limiter if store_instance is None and caller_rate_limit == config.RATE_LIMIT_PER_MINUTE else RateLimiter(caller_rate_limit)
+    ip_limiter = RateLimiter(ip_rate_limit)
 
+    def get_store() -> Store:
+        # Respect monkeypatch.setattr(main, "store", ...) in unit tests when no explicit store is injected.
+        return store if store_instance is None else store_instance
 
-@app.get("/health/ready", tags=["health"])
-async def readiness():
-    """Kubernetes readiness probe - returns 200 if ready to serve traffic."""
-    try:
-        if not hasattr(store, 'students') or not store.students:
-            raise HTTPException(503, "Store not initialized")
-        if not hasattr(store, 'sessions') or not store.sessions:
-            raise HTTPException(503, "Sessions not loaded")
-        return {
-            "status": "ready",
-            "timestamp": datetime.utcnow().isoformat() + "Z",
-            "checks": {
-                "students_loaded": len(store.students) > 0,
-                "sessions_loaded": len(store.sessions) > 0,
-                "faqs_loaded": len(store.faqs) > 0,
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        logger.info("Application starting up")
+        yield
+        logger.info("Application shutting down")
+
+    application = FastAPI(
+        title="Alcovia Assistant Tools API",
+        version="1.0.0",
+        description=(
+            "**Alcovia Assistant Tool Layer** — Eight permission-checked tools for an AI assistant "
+            "serving teens, parents, and coaches."
+        ),
+        contact={"name": "Alcovia Engineering", "email": "engineering@alcovia.example"},
+        license_info={"name": "MIT"},
+        lifespan=lifespan,
+    )
+    application.state.get_store = get_store
+    application.state.caller_limiter = caller_limiter
+    application.state.ip_limiter = ip_limiter
+
+    @application.middleware("http")
+    async def body_limit_and_rate_limit_middleware(request: Request, call_next):
+        path = request.url.path
+        if path in _RATE_LIMIT_EXEMPT_PATHS:
+            return await call_next(request)
+
+        raw: bytes | None = b""
+        if request.method in ("POST", "PUT", "PATCH"):
+            raw = await _read_body_limited(request)
+            if raw is None:
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": "invalid_request",
+                            "message": f"Request body is too large (max {MAX_BODY_BYTES} bytes).",
+                        },
+                    },
+                    status_code=200,
+                )
+
+        client_ip = request.client.host if request.client else "unknown"
+        if not ip_limiter.is_allowed(f"ip:{client_ip}"):
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "invalid_request",
+                        "message": f"Rate limit exceeded. Maximum {ip_limiter.requests_per_minute} requests per minute per IP.",
+                    },
+                },
+                status_code=200,
+            )
+
+        if path.startswith("/tools/"):
+            caller_key = _extract_caller_rate_key(client_ip, raw)
+            if caller_key is not None and not caller_limiter.is_allowed(caller_key):
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": "invalid_request",
+                            "message": f"Rate limit exceeded. Maximum {caller_limiter.requests_per_minute} requests per minute.",
+                        },
+                    },
+                    status_code=200,
+                )
+
+        return await call_next(request)
+
+    if OBSERVABILITY_AVAILABLE:
+        application.add_middleware(ObservabilityMiddleware, logger=logger)
+        application.include_router(create_health_router(get_store))
+
+    @application.get("/tools")
+    def list_tools() -> list[dict[str, Any]]:
+        return describe_tools()
+
+    @application.post("/reset")
+    async def reset(request: Request) -> JSONResponse:
+        if config.RESET_TOKEN:
+            supplied = request.headers.get("X-Reset-Token", "")
+            if not hmac.compare_digest(supplied, config.RESET_TOKEN):
+                return JSONResponse(
+                    {"ok": False, "error": {"code": "forbidden", "message": "Invalid or missing X-Reset-Token."}},
+                    status_code=200,
+                )
+        raw = await _read_body_limited(request)
+        if raw is None:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "error": {
+                        "code": "invalid_request",
+                        "message": f"Request body is too large (max {MAX_BODY_BYTES} bytes).",
+                    },
+                },
+                status_code=200,
+            )
+        get_store().reset()
+        caller_limiter.reset()
+        ip_limiter.reset()
+        return JSONResponse({"ok": True, "data": {"reset": True}}, status_code=200)
+
+    @application.post(
+        "/tools/{name}",
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "required": ["caller_id", "role"],
+                            "properties": {
+                                "caller_id": {"type": "string", "example": "P001"},
+                                "role": {"type": "string", "enum": ["teen", "parent", "coach"], "example": "parent"},
+                                "args": {"type": "object", "default": {}, "example": {}},
+                            },
+                        }
+                    }
+                },
             }
-        }
-    except Exception as e:
-        raise HTTPException(503, f"Readiness check failed: {str(e)}")
+        },
+    )
+    async def run_tool(name: str, request: Request) -> JSONResponse:
+        raw = await _read_body_limited(request)
+        if raw is None:
+            error = {
+                "code": "invalid_request",
+                "message": f"Request body is too large (max {MAX_BODY_BYTES} bytes).",
+            }
+            return JSONResponse({"ok": False, "error": error}, status_code=200)
+        try:
+            body = json.loads(raw or b"null")
+        except (ValueError, RecursionError):
+            body = None
+
+        result = call_tool(get_store(), name, body)
+        # Always return 200 with envelope; never leak tool existence via HTTP status
+        return JSONResponse(result, status_code=200)
+
+    return application
 
 
-@app.get("/tools")
-def list_tools():
-    return describe_tools()
-
-
-@app.post("/reset")
-async def reset(request: Request):
-    # Apply same body size limit to /reset for DoS protection
-    raw = await _read_body(request)
-    if raw is None:
-        error = {"code": "invalid_request", "message": f"Request body is too large (max {MAX_BODY_BYTES} bytes)."}
-        return JSONResponse({"ok": False, "error": error}, status_code=200)
-    store.reset()
-    return {"ok": True, "data": {"reset": True}}
-
-
-MAX_BODY_BYTES = 1_000_000  # far above any real call; stops a hostile body from being read into memory
-
-
-async def _read_body(request: Request):
-    """The raw body, or None if it is larger than MAX_BODY_BYTES (checked while streaming, not after)."""
-    chunks, size = [], 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > MAX_BODY_BYTES:
-            return None
-        chunks.append(chunk)
-    return b"".join(chunks)
-
-
-@app.post("/tools/{name}")
-async def run_tool(name: str, request: Request):
-    raw = await _read_body(request)
-    if raw is None:
-        error = {"code": "invalid_request", "message": f"Request body is too large (max {MAX_BODY_BYTES} bytes)."}
-        return JSONResponse({"ok": False, "error": error}, status_code=200)
-    try:
-        body = json.loads(raw or b"null")
-    except (ValueError, RecursionError):  # bad JSON/UTF-8/number, or nesting deeper than Python can parse
-        body = None  # call_tool turns a non-object body into invalid_request
-
-    # Propagate request_id to body for tools to use
-    request_id = getattr(request.state, "request_id", None)
-    if request_id and isinstance(body, dict):
-        body["_request_id"] = request_id
-
-    result = call_tool(store, name, body)
-    # Always return 200 with envelope; never leak tool existence via HTTP status
-    return JSONResponse(result, status_code=200)
-
-
-MAX_BODY_BYTES = 1_000_000  # far above any real call; stops a hostile body from being read into memory
-
-
-async def _read_body(request: Request):
-    """The raw body, or None if it is larger than MAX_BODY_BYTES (checked while streaming, not after)."""
-    chunks, size = [], 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > MAX_BODY_BYTES:
-            return None
-        chunks.append(chunk)
-    return b"".join(chunks)
+app = create_app()

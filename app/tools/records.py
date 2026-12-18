@@ -1,8 +1,9 @@
 """Read tools: roadmap, sessions, progress. They only ever return what the caller may see."""
-from datetime import date
+from datetime import date, timedelta
 
 from ..access import require_student
 from ..errors import invalid, not_found
+from ..policy import overlaps_winter_break
 from ..timeutil import iso
 from .registry import student_id_property, tool
 
@@ -49,7 +50,7 @@ def get_roadmap(store, caller, args):
 # ----------------------------------------------------------------- sessions
 def render_session(s: dict) -> dict:
     """Public view of a session. internal_note is private to staff and is never returned."""
-    return {
+    view = {
         "session_id": s["session_id"],
         "student_id": s["student_id"],
         "type": s["type"],
@@ -59,6 +60,13 @@ def render_session(s: dict) -> dict:
         "status": s["status"],
         "summary": s["summary_for_family"] or None,
     }
+    end = s["start"] + timedelta(minutes=s["duration_min"])
+    if s["status"] == "scheduled" and overlaps_winter_break(s["start"], end):
+        view["warnings"] = [
+            "This session falls in the winter break (30 December to 3 January), when no sessions run "
+            "(FAQ F016). Please reschedule it or confirm with your coach before relying on it."
+        ]
+    return view
 
 
 @tool(
@@ -78,7 +86,7 @@ def render_session(s: dict) -> dict:
     examples=[
         {"student_id": "ST001", "status": "upcoming"},
         {"student_id": "ST001", "status": "past"},
-        {"student_id": "ST001"}
+        {"student_id": "ST001"},
     ],
 )
 def list_sessions(store, caller, args):

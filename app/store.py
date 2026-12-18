@@ -1,111 +1,188 @@
 """In-memory dataset. All cleaning of the raw files happens here, once, at load time,
 so the tools never have to think about messy input."""
+import hashlib
 import json
+import os
+import tempfile
 import threading
-from datetime import date, datetime
+from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from . import config
+from .errors import invalid
 from .timeutil import parse_aware, parse_date
 
-# F016 winter break (inclusive)
-BREAK_START, BREAK_END = date(2026, 12, 30), date(2027, 1, 3)
+try:
+    from .observability import record_idempotency_hit, reset_active_callers
+except ImportError:  # pragma: no cover
+    def record_idempotency_hit(tool_name: str) -> None:
+        return None
+
+    def reset_active_callers() -> None:
+        return None
 
 # Whitelist of allowed data files to prevent path traversal
 _ALLOWED_DATA_FILES = frozenset({
     "meta.json", "students.json", "parents.json", "coaches.json",
-    "roadmaps.json", "sessions.json", "progress_logs.json", "faqs.json"
+    "roadmaps.json", "sessions.json", "progress_logs.json", "faqs.json",
 })
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON key in audit log record.")
+    return obj
+
+
+def _args_digest(args: dict[str, Any]) -> str:
+    canonical = json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 class Store:
-    def __init__(self, data_dir: Path = None, actions_log: Path = None):
-        self.data_dir = Path(data_dir or config.DATA_DIR).resolve()
-        # Validate actions_log path to prevent directory traversal
-        actions_log_path = Path(actions_log or config.ACTIONS_LOG).resolve()
-        # Prevent directory traversal: ensure no '..' components in the path
-        # but allow temp directories for testing (they're created fresh each run)
-        if self._has_path_traversal(actions_log_path):
-            raise ValueError(f"Path traversal attempt detected in actions_log: {actions_log_path}")
-        self.actions_log = actions_log_path
+    def __init__(self, data_dir: str | Path | None = None, actions_log: str | Path | None = None):
+        raw_data_dir = config.DATA_DIR if data_dir is None else data_dir
+        raw_actions_log = config.ACTIONS_LOG if actions_log is None else actions_log
+
+        if config.has_unsafe_path_input(raw_data_dir):
+            raise ValueError(f"Path traversal attempt detected in data_dir: {raw_data_dir}")
+        if config.has_unsafe_path_input(raw_actions_log):
+            raise ValueError(f"Path traversal attempt detected in actions_log: {raw_actions_log}")
+
+        self.data_dir = Path(raw_data_dir).resolve()
+        self.actions_log = Path(raw_actions_log).resolve()
         self.lock = threading.RLock()
         self.reset()
 
-    def _has_path_traversal(self, path: Path) -> bool:
-        """Check if path contains directory traversal attempts (.. components)."""
-        try:
-            parts = path.parts
-            return ".." in parts
-        except Exception:
-            return True  # Fail safe
-
     # ------------------------------------------------------------------ loading
-    def _read(self, name: str):
-        # Validate filename against whitelist to prevent path traversal
-        if name not in _ALLOWED_DATA_FILES:
+    def _read(self, name: str) -> Any:
+        if name not in _ALLOWED_DATA_FILES or config.has_unsafe_path_input(name):
             raise ValueError(f"Attempted to read unauthorized file: {name}")
         path = (self.data_dir / name).resolve()
-        # Additional check: ensure no path traversal in the resolved path
-        if self._has_path_traversal(path):
+        if not path.is_relative_to(self.data_dir):
             raise ValueError(f"Path traversal attempt detected: {name}")
         with open(path, encoding="utf-8") as f:
             return json.load(f)
 
-    def reset(self):
+    def _load_clean_state(self) -> None:
+        meta = self._read("meta.json")
+        self.now: datetime = parse_aware(meta["now"])
+        self.students = {s["student_id"]: _clean_student(s) for s in self._read("students.json")}
+        self.parents = {p["parent_id"]: p for p in self._read("parents.json")}
+        self.coaches = {c["coach_id"]: c for c in self._read("coaches.json")}
+        self.roadmaps = {r["student_id"]: r for r in self._read("roadmaps.json")}
+        self.sessions = _clean_sessions(self._read("sessions.json"), self.now)
+        self.progress = _clean_progress(self._read("progress_logs.json"))
+        self.faqs = _current_faqs(self._read("faqs.json"))
+        self.tasks: list[dict[str, Any]] = []
+        self.feedback: list[dict[str, Any]] = []
+        self.reschedules: list[dict[str, Any]] = []
+        self.idempotency_keys: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+
+    def _truncate_log_atomically(self) -> None:
+        self.actions_log.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=self.actions_log.parent, delete=False
+            ) as tmp:
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                tmp_path = tmp.name
+            os.replace(tmp_path, self.actions_log)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                with suppress(OSError):
+                    os.unlink(tmp_path)
+
+    def reset(self) -> None:
         """Restore the original dataset and clear the action log."""
         with self.lock:
-            meta = self._read("meta.json")
-            self.now: datetime = parse_aware(meta["now"])
-            self.students = {s["student_id"]: _clean_student(s) for s in self._read("students.json")}
-            self.parents = {p["parent_id"]: p for p in self._read("parents.json")}
-            self.coaches = {c["coach_id"]: c for c in self._read("coaches.json")}
-            self.roadmaps = {r["student_id"]: r for r in self._read("roadmaps.json")}
-            self.sessions = _clean_sessions(self._read("sessions.json"), self.now)
-            self.progress = _clean_progress(self._read("progress_logs.json"))
-            self.faqs = _current_faqs(self._read("faqs.json"))
-            # Mutable state written by the action tools.
-            self.tasks, self.feedback, self.reschedules = [], [], []
-            self.idempotency_keys = {}  # key -> (action, result, timestamp)
-            self.actions_log.write_text("", encoding="utf-8")
+            self._load_clean_state()
+            self._truncate_log_atomically()
+            reset_active_callers()
 
     # ------------------------------------------------------------------ actions
-    def next_id(self, prefix: str, items: list) -> str:
+    def next_id(self, prefix: str, items: list[dict[str, Any]]) -> str:
         return f"{prefix}-{len(items) + 1:04d}"
 
-    def check_idempotency(self, key: str) -> tuple[bool, dict | None]:
-        """Check if idempotency key exists. Returns (exists, previous_result)."""
-        if key in self.idempotency_keys:
-            entry = self.idempotency_keys[key]
-            return True, entry["result"]
-        return False, None
+    def check_idempotency(
+        self,
+        caller_id: str,
+        role: str,
+        tool_name: str,
+        key: str,
+        request_args: dict[str, Any] | None = None,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Check if idempotency key exists for this (caller_id, role, tool_name, key).
 
-    def store_idempotency(self, key: str, action: str, result: dict):
-        """Store idempotency key with action and result."""
-        self.idempotency_keys[key] = {
-            "action": action,
+        Raises invalid_request if reused by the same caller+tool with different arguments.
+        """
+        scoped_key = (caller_id, role, tool_name, key)
+        entry = self.idempotency_keys.get(scoped_key)
+        if entry is None:
+            return False, None
+        if request_args is not None and entry["digest"] != _args_digest(request_args):
+            raise invalid(
+                "This idempotency_key was already used with different arguments. "
+                "Use a new idempotency_key for a new request."
+            )
+        record_idempotency_hit(tool_name)
+        return True, entry["result"]
+
+    def store_idempotency(
+        self,
+        caller_id: str,
+        role: str,
+        tool_name: str,
+        key: str,
+        result: dict[str, Any],
+        request_args: dict[str, Any],
+    ) -> None:
+        """Store caller-scoped, tool-scoped idempotency entry with argument digest."""
+        scoped_key = (caller_id, role, tool_name, key)
+        self.idempotency_keys[scoped_key] = {
+            "action": tool_name,
+            "digest": _args_digest(request_args),
             "result": result,
             "timestamp": self.now.isoformat(),
         }
 
-    def commit(self, action: str, caller, args: dict, result: dict, apply, idempotency_key: str | None = None):
-        """The one way an action takes effect. The audit line is written first and the in-memory change
-        (`apply`, plain assignments that cannot fail) only after it succeeded. If the log cannot be
-        written nothing has changed, so the error the caller sees is true and a retry is safe.
-
-        If idempotency_key is provided and already exists, returns previous result without re-applying.
-        """
+    def commit(
+        self,
+        action: str,
+        caller,
+        args: dict[str, Any],
+        result: dict[str, Any],
+        apply,
+        idempotency_key: str | None = None,
+        request_args: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Write-ahead commit: append + fsync audit log first, then mutate in-memory state."""
+        effective_args = args if request_args is None else request_args
         if idempotency_key:
-            exists, prev_result = self.check_idempotency(idempotency_key)
+            exists, prev_result = self.check_idempotency(
+                caller.caller_id, caller.role, action, idempotency_key, effective_args
+            )
             if exists:
-                return prev_result  # Return cached result, don't re-apply
+                return prev_result
 
         self.log_action(action, caller.caller_id, caller.role, args, result)
         apply()
 
         if idempotency_key:
-            self.store_idempotency(idempotency_key, action, result)
+            self.store_idempotency(
+                caller.caller_id, caller.role, action, idempotency_key, result, effective_args
+            )
+        return None
 
-    def log_action(self, action: str, caller_id: str, role: str, args: dict, result: dict):
+    def log_action(
+        self, action: str, caller_id: str, role: str, args: dict[str, Any], result: dict[str, Any]
+    ) -> None:
         record = {
             "at": self.now.isoformat(),
             "action": action,
@@ -114,32 +191,80 @@ class Store:
             "args": args,
             "result": result,
         }
-        line = json.dumps(record, ensure_ascii=False) + "\n"
-        # Atomic append: write to temp file then rename (POSIX atomic on same filesystem)
-        import os
-        import tempfile
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=self.actions_log.parent, delete=False
-        ) as tmp:
-            # Read existing content
-            existing = ""
-            if self.actions_log.exists():
-                existing = self.actions_log.read_text(encoding="utf-8")
-            tmp.write(existing + line)
-            tmp_path = tmp.name
-        os.replace(tmp_path, self.actions_log)
+        payload = (json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+        with self.actions_log.open("ab", buffering=0) as handle:
+            offset = handle.tell()
+            try:
+                written = handle.write(payload)
+                if written != len(payload):
+                    raise OSError("Incomplete audit log write")
+                os.fsync(handle.fileno())
+            except OSError:
+                with suppress(OSError):
+                    handle.truncate(offset)
+                raise
+
+    def replay_actions_log(self) -> int:
+        """Reload clean fixture state and replay valid actions_log.jsonl records in order."""
+        with self.lock:
+            self._load_clean_state()
+            if not self.actions_log.exists():
+                return 0
+            raw = self.actions_log.read_text(encoding="utf-8")
+            if not raw:
+                return 0
+            if not raw.endswith("\n"):
+                raise ValueError("Corrupt audit log: missing trailing newline (possible partial write).")
+            replayed = 0
+            for idx, line in enumerate(raw.splitlines(), 1):
+                if not line.strip():
+                    continue
+                try:
+                    entry = json.loads(line, object_pairs_hook=_unique_object)
+                    action = entry["action"]
+                    if action == "reschedule_session":
+                        sid = entry["args"]["session_id"]
+                        new_start = parse_aware(entry["args"]["new_start"])
+                        self.sessions[sid]["start"] = new_start
+                        self.reschedules.append({
+                            "session_id": sid,
+                            "student_id": self.sessions[sid]["student_id"],
+                            "month": (new_start.year, new_start.month),
+                        })
+                    elif action == "escalate_to_coach":
+                        task = entry["result"]["task"]
+                        self.tasks.append({
+                            **task,
+                            "summary": entry["args"]["summary"],
+                            "created_by": entry["caller_id"],
+                            "created_by_role": entry["role"],
+                        })
+                    elif action == "log_feedback":
+                        fb = entry["result"]["feedback"]
+                        self.feedback.append({
+                            **fb,
+                            "text": entry["args"]["text"],
+                            "created_by": entry["caller_id"],
+                            "created_by_role": entry["role"],
+                        })
+                    else:
+                        raise ValueError(f"Unknown action {action!r}")
+                except Exception as exc:
+                    raise ValueError(f"Invalid audit log entry at line {idx}: {exc}") from exc
+                replayed += 1
+            return replayed
 
 
 # ---------------------------------------------------------------------- cleaning
-def _clean_student(s: dict) -> dict:
+def _clean_student(s: dict[str, Any]) -> dict[str, Any]:
     s = dict(s)
     name = " ".join(s["name"].split())
     s["name"] = name.title() if name == name.lower() else name  # " aarav khanna" -> "Aarav Khanna"
     return s
 
 
-def _clean_sessions(raw: list, now: datetime) -> dict:
-    sessions = {}
+def _clean_sessions(raw: list[dict[str, Any]], now: datetime) -> dict[str, dict[str, Any]]:
+    sessions: dict[str, dict[str, Any]] = {}
     for s in raw:
         s = dict(s)
         s["start"] = parse_aware(s["start"])  # some rows are UTC ("Z"); render everything in IST
@@ -149,17 +274,11 @@ def _clean_sessions(raw: list, now: datetime) -> dict:
         # (S006: "Session happened; status not updated in sheet"). It is not upcoming.
         if s["status"] == "scheduled" and s["start"] < now:
             s["status"] = "completed"
-        # F016: no sessions during winter break (Dec 30 - Jan 3 inclusive).
-        # Auto-cancel any scheduled session that falls in the break — it's a data quality issue.
-        if s["status"] == "scheduled" and BREAK_START <= s["start"].date() <= BREAK_END:
-            s["status"] = "cancelled"
-            if not s.get("internal_note"):
-                s["internal_note"] = "AUTO-CANCELLED: falls in winter break (F016)"
         sessions[s["session_id"]] = s
     return sessions
 
 
-def _clean_progress(raw: list) -> list:
+def _clean_progress(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     entries = []
     for e in raw:
         e = dict(e)
@@ -170,10 +289,10 @@ def _clean_progress(raw: list) -> list:
     return entries
 
 
-def _current_faqs(raw: list) -> list:
+def _current_faqs(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Some questions appear twice with different answers (reschedule and refund policy).
     Only the most recently updated version is current; the older one is stale."""
-    latest: dict[str, dict] = {}
+    latest: dict[str, dict[str, Any]] = {}
     for f in raw:
         key = " ".join(f["question"].lower().split())
         if key not in latest or f["updated_at"] > latest[key]["updated_at"]:

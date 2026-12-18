@@ -27,6 +27,8 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py310"
+
+[tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "C4", "W"]
 ignore = ["E501"]  # line too long (handled by formatter)
 
@@ -35,9 +37,9 @@ python_version = "3.10"
 # Relaxed for take-home: codebase not fully typed; strict mode would require extensive annotations
 strict = false
 warn_return_any = false
-warn_unused_ignores = false
+warn_unused_ignores = true
 disallow_untyped_defs = false
-no_implicit_optional = false
+no_implicit_optional = true
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

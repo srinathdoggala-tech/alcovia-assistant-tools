@@ -1,19 +1,28 @@
 """Programme rules for rescheduling, in one place. Sources: FAQ F017 (current reschedule policy)
 and F016 (winter break)."""
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from .errors import invalid
+from .timeutil import IST
 
 MIN_NOTICE = timedelta(hours=12)       # F017: "at least 12 hours' notice"
 MAX_RESCHEDULES_PER_MONTH = 3          # F017: "up to 3 sessions a month" (distinct sessions per student)
 BREAK_START, BREAK_END = date(2026, 12, 30), date(2027, 1, 3)   # F016, inclusive
 
+BREAK_START_DT = datetime.combine(BREAK_START, time.min, tzinfo=IST)
+BREAK_END_EXCLUSIVE_DT = datetime.combine(BREAK_END + timedelta(days=1), time.min, tzinfo=IST)
 
-def _overlaps(start_a, end_a, start_b, end_b):
+
+def _overlaps(start_a: datetime, end_a: datetime, start_b: datetime, end_b: datetime) -> bool:
     return start_a < end_b and start_b < end_a
 
 
-def check_reschedule(store, session: dict, new_start: datetime):
+def overlaps_winter_break(start: datetime, end: datetime) -> bool:
+    """True if [start, end) overlaps the inclusive winter break [Dec 30 00:00, Jan 4 00:00) IST."""
+    return _overlaps(start, end, BREAK_START_DT, BREAK_END_EXCLUSIVE_DT)
+
+
+def check_reschedule(store, session: dict, new_start: datetime) -> None:
     """Raise invalid_request (with the reason in plain words) if this move must not happen."""
     student = store.students[session["student_id"]]
     length = timedelta(minutes=session["duration_min"])
@@ -36,7 +45,7 @@ def check_reschedule(store, session: dict, new_start: datetime):
                       "than 12 hours. Suggest the user contacts their coach.")
     if new_start - store.now < MIN_NOTICE:
         raise invalid("The new time must be at least 12 hours from now.")
-    if BREAK_START <= new_start.date() <= BREAK_END or BREAK_START <= new_end.date() <= BREAK_END:
+    if overlaps_winter_break(new_start, new_end):
         raise invalid("There are no sessions from 30 December to 3 January (winter break). Pick another date.")
 
     # Monthly limit counted by the NEW session's calendar month (F017: "3 sessions a month")

@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.hypothesis
+__pycache__
+*.pyc
+mutants
+tests
+docs
+actions_log.jsonl
+SUBMISSION.md
+SECURITY_REVIEW.md
