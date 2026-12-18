@@ -40,7 +40,7 @@ The **Alcovia Assistant Tool Layer** is the backbone of an AI assistant that hel
 ### Installation
 ```bash
 # Clone & enter
-git clone <your-repo-url>
+git clone https://github.com/srinathdoggala-tech/alcovia-assistant-tools.git
 cd alcovia-tools-take-home
 
 # Create virtual environment
