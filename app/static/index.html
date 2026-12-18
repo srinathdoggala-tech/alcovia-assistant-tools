@@ -87,7 +87,7 @@
     .node-label.stage { border-color: rgba(56, 189, 248, 0.45); }
     .node-label.tool { border-color: rgba(56, 189, 248, 0.45); font-family: var(--font-mono); font-size: 10.5px; }
     .node-label.tool.mutation { border-color: rgba(16, 185, 129, 0.5); }
-    .node-label.selected { border-color: var(--ink); box-shadow: 0 0 0 1px rgba(236, 242, 248, 0.45); }
+    .node-label.selected { border-color: var(--ink); box-shadow: 0 0 0 1px rgba(236, 242, 248, 0.45); z-index: 5; }
     .node-label.hidden { opacity: 0; }
 
     .legend-row {
@@ -1128,7 +1128,7 @@
         lbl.className = 'node-label stage';
         lbl.textContent = st.short;
         labelsLayer.appendChild(lbl);
-        labelRecords.push({ mesh, lbl, id: st.id });
+        labelRecords.push({ mesh, lbl, id: st.id, kind: 'stage' });
       });
 
       // Rail line between stages
@@ -1136,13 +1136,15 @@
       scene.add(new THREE.Line(railGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8 })));
 
       // Tool orbit ring (Cobalt = Read, Emerald = Mutation)
+      const TOOL_RX = 5.4;
+      const TOOL_RZ = 3.0;
       const toolMeshes = [];
       STATE.tools.forEach((tool, idx) => {
         const isMut = MUTATION_TOOLS.has(tool.name);
         const toolColor = isMut ? 0x10b981 : 0x38bdf8;
         const toolEmissive = isMut ? 0x059669 : 0x0284c7;
         const angle = (idx / Math.max(1, STATE.tools.length)) * Math.PI * 2;
-        const pos = new THREE.Vector3(Math.cos(angle) * 4.4, 2.5, Math.sin(angle) * 2.6);
+        const pos = new THREE.Vector3(Math.cos(angle) * TOOL_RX, 2.5, Math.sin(angle) * TOOL_RZ);
         const mesh = new THREE.Mesh(
           new THREE.SphereGeometry(0.36, 20, 20),
           new THREE.MeshStandardMaterial({ color: toolColor, emissive: toolEmissive, emissiveIntensity: 0.28, roughness: 0.32 })
@@ -1157,7 +1159,7 @@
         lbl.className = `node-label tool ${isMut ? 'mutation' : 'read'}`;
         lbl.textContent = tool.name;
         labelsLayer.appendChild(lbl);
-        labelRecords.push({ mesh, lbl, id: tool.name });
+        labelRecords.push({ mesh, lbl, id: tool.name, kind: 'tool' });
       });
 
       // Packet sphere
@@ -1228,8 +1230,8 @@
           angleOffset += 0.0025;
           toolMeshes.forEach((m) => {
             const a = m.userData.angle + angleOffset;
-            m.position.x = Math.cos(a) * 4.4;
-            m.position.z = Math.sin(a) * 2.6;
+            m.position.x = Math.cos(a) * TOOL_RX;
+            m.position.z = Math.sin(a) * TOOL_RZ;
           });
         }
         if (STATE.packet) {
@@ -1255,19 +1257,42 @@
 
         const cw = canvas.clientWidth;
         const ch = canvas.clientHeight;
-        labelRecords.forEach(({ mesh, lbl, id }) => {
+        const projected = [];
+        labelRecords.forEach(({ mesh, lbl, id, kind }) => {
           tmpV.copy(mesh.position);
-          tmpV.y += 0.65;
+          tmpV.y += kind === 'tool' ? 0.72 : 0.65;
           tmpV.project(camera);
           const behind = tmpV.z > 1 || tmpV.z < -1;
           lbl.classList.toggle('hidden', behind);
           lbl.classList.toggle('selected', STATE.selectedNode === id);
           if (!behind) {
-            const lx = Math.max(40, Math.min(cw - 40, (tmpV.x * 0.5 + 0.5) * cw));
-            const ly = Math.max(24, Math.min(ch - 14, (-tmpV.y * 0.5 + 0.5) * ch));
-            lbl.style.left = `${lx}px`;
-            lbl.style.top = `${ly}px`;
+            const w = lbl.offsetWidth || 80;
+            const h = lbl.offsetHeight || 22;
+            const padX = Math.max(40, w / 2 + 12);
+            const lx = Math.max(padX, Math.min(cw - padX, (tmpV.x * 0.5 + 0.5) * cw));
+            const ly = Math.max(h + 68, Math.min(ch - 18, (-tmpV.y * 0.5 + 0.5) * ch));
+            projected.push({ lbl, kind, lx, ly, w, h });
           }
+        });
+
+        // Push overlapping tool labels upward against labels strictly below them (prevents vertical flip/flicker).
+        const gap = 5;
+        const ordered = projected.slice().sort((a, b) => b.ly - a.ly);
+        for (let i = 1; i < ordered.length; i++) {
+          const a = ordered[i];
+          if (a.kind !== 'tool') continue;
+          for (let j = 0; j < i; j++) {
+            const b = ordered[j];
+            const overlapX = (a.w + b.w) / 2 + gap - Math.abs(a.lx - b.lx);
+            const minTop = b.ly - b.h - gap;
+            if (overlapX > 0 && a.ly > minTop && a.ly - a.h - gap < b.ly) {
+              a.ly = Math.max(a.h + 68, minTop);
+            }
+          }
+        }
+        projected.forEach(({ lbl, lx, ly }) => {
+          lbl.style.left = `${lx}px`;
+          lbl.style.top = `${ly}px`;
         });
       };
       loop();

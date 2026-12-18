@@ -243,7 +243,7 @@ def create_app(
     if config.has_unsafe_path_input(config.STATIC_DIR):
         raise ValueError(f"Path traversal attempt detected in STATIC_DIR: {config.STATIC_DIR}")
 
-    @application.get("/", response_class=FileResponse)
+    @application.api_route("/", methods=["GET", "HEAD"], response_class=FileResponse)
     async def root() -> FileResponse:
         """Interactive 3D/2D System Explorer & Live API Console UI."""
         return FileResponse(

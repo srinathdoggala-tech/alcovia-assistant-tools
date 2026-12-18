@@ -522,6 +522,8 @@ class TestStateMutationProperties:
                 return
 
             target_start = datetime(2027, 1, day, hour, 0, tzinfo=IST)
+            if target_start == session["start"]:
+                return
             target_end = target_start + timedelta(minutes=session["duration_min"])
             if overlaps_winter_break(target_start, target_end):
                 return

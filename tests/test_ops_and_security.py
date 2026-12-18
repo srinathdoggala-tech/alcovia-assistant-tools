@@ -552,6 +552,9 @@ def test_root_ui_serves_safe_html_without_private_data(tmp_path: Path):
         resp = client.get("/")
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "text/html; charset=utf-8"
+        head_resp = client.head("/")
+        assert head_resp.status_code == 200
+        assert head_resp.content == b""
         for sensitive in (
             "+91-90000",
             "@example.com",
