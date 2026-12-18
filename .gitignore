@@ -2,3 +2,14 @@ __pycache__/
 .pytest_cache/
 .venv/
 actions_log.jsonl
+.hypothesis/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.venv/
+analyze_differentiators.py
+check_openapi.py
+verify_api.py
+SECURITY_REVIEW.md
+SUBMISSION.md
+mutants/
