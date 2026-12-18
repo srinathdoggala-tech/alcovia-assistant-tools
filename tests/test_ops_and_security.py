@@ -643,20 +643,31 @@ def test_store_rejects_inconsistent_parent_links(tmp_path: Path):
 
 
 def test_unhandled_tool_crash_logs_to_alcovia_logger(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     import logging
 
     from app.tools import TOOLS
 
+    captured: list[logging.LogRecord] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured.append(record)
+
     def boom(*_args: object) -> dict[str, object]:
         raise RuntimeError("boom-secret")
 
-    store = Store(actions_log=tmp_path / "crash.jsonl")
-    monkeypatch.setitem(TOOLS["list_students"], "handler", boom)
-    with caplog.at_level(logging.ERROR, logger="alcovia"):
+    logger = logging.getLogger("alcovia")
+    handler = _Capture(level=logging.ERROR)
+    logger.addHandler(handler)
+    try:
+        store = Store(actions_log=tmp_path / "crash.jsonl")
+        monkeypatch.setitem(TOOLS["list_students"], "handler", boom)
         resp = call_tool(
             store, "list_students", {"caller_id": "P001", "role": "parent", "args": {}}
         )
+    finally:
+        logger.removeHandler(handler)
     assert not resp["ok"] and resp["error"]["code"] == "invalid_request"
-    assert any(r.name == "alcovia" and "list_students" in r.message for r in caplog.records)
+    assert any(r.name == "alcovia" and "list_students" in r.getMessage() for r in captured)
