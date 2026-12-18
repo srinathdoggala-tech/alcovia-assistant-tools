@@ -50,6 +50,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 addopts = "-q"
 testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.mutmut]
 source_paths = ["app/"]
