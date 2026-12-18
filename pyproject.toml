@@ -24,6 +24,12 @@ dev = [
     "hypothesis==6.105.0",
 ]
 
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.setuptools.package-data]
+app = ["static/*"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py310"
