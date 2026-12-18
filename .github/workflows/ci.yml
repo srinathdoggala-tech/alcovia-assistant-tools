@@ -47,16 +47,17 @@ jobs:
       - name: Build Docker image
         run: docker build -t alcovia-tools:ci .
 
-      - name: Verify live health, tools, and metrics endpoints
+      - name: Verify live health, UI, tools, and metrics endpoints (Render PORT=10000 mode)
         run: |
-          docker run -d --name alcovia-smoke -p 8000:8000 alcovia-tools:ci
-          trap "docker rm -f alcovia-smoke" EXIT
+          docker run -d --name alcovia-smoke -e PORT=10000 -p 8000:10000 alcovia-tools:ci
+          trap "docker logs alcovia-smoke; docker rm -f alcovia-smoke" EXIT
           for i in $(seq 1 20); do
             if curl -sf http://127.0.0.1:8000/health/ready >/dev/null; then
               break
             fi
             sleep 0.5
           done
+          curl -sf http://127.0.0.1:8000/ | grep -q 'Alcovia Assistant'
           curl -sf http://127.0.0.1:8000/health/live | grep -q '"alive"'
           curl -sf http://127.0.0.1:8000/health/ready | grep -q '"ready"'
           curl -sf http://127.0.0.1:8000/tools | grep -q 'list_students'
