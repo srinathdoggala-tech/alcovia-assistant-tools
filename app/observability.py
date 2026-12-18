@@ -1,4 +1,5 @@
 """Production observability: structured JSON logging, Prometheus metrics, and health checks."""
+
 import json
 import logging
 import sys
@@ -7,7 +8,7 @@ import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from functools import wraps
-from typing import Any
+from typing import Any, TypeVar
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from prometheus_client import Counter, Gauge, Histogram, generate_latest
@@ -18,12 +19,32 @@ from starlette.types import ASGIApp
 # Structured JSON Logging
 # ---------------------------------------------------------------------------
 
-_LOG_RECORD_BUILTIN_KEYS = frozenset({
-    "name", "msg", "args", "created", "filename", "funcName", "levelname",
-    "levelno", "lineno", "module", "msecs", "message", "pathname", "process",
-    "processName", "relativeCreated", "thread", "threadName", "exc_info",
-    "exc_text", "stack_info", "taskName",
-})
+_LOG_RECORD_BUILTIN_KEYS = frozenset(
+    {
+        "name",
+        "msg",
+        "args",
+        "created",
+        "filename",
+        "funcName",
+        "levelname",
+        "levelno",
+        "lineno",
+        "module",
+        "msecs",
+        "message",
+        "pathname",
+        "process",
+        "processName",
+        "relativeCreated",
+        "thread",
+        "threadName",
+        "exc_info",
+        "exc_text",
+        "stack_info",
+        "taskName",
+    }
+)
 
 
 class JsonFormatter(logging.Formatter):
@@ -151,6 +172,7 @@ def _route_label(request: Request) -> str:
 # Request Tracking Middleware
 # ---------------------------------------------------------------------------
 
+
 class ObservabilityMiddleware(BaseHTTPMiddleware):
     """Middleware to track bounded-cardinality request metrics and propagate X-Request-ID."""
 
@@ -226,11 +248,15 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
 # Tool Metrics Decorator
 # ---------------------------------------------------------------------------
 
-def track_tool_metrics(tool_name: str):
+_ToolCallable = TypeVar("_ToolCallable", bound=Callable[..., dict[str, Any]])
+
+
+def track_tool_metrics(tool_name: str) -> Callable[[_ToolCallable], _ToolCallable]:
     """Decorator to track tool execution metrics."""
-    def decorator(func):
+
+    def decorator(func: _ToolCallable) -> _ToolCallable:
         @wraps(func)
-        def wrapper(*args, **kwargs):
+        def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
             start = time.perf_counter()
             try:
                 result = func(*args, **kwargs)
@@ -242,13 +268,16 @@ def track_tool_metrics(tool_name: str):
                 raise
             finally:
                 TOOL_LATENCY.labels(tool=tool_name).observe(time.perf_counter() - start)
-        return wrapper
+
+        return wrapper  # type: ignore[return-value]
+
     return decorator
 
 
 # ---------------------------------------------------------------------------
 # Health Check & Metrics Router
 # ---------------------------------------------------------------------------
+
 
 def create_health_router(get_store: Callable[[], Any]) -> APIRouter:
     """Create a router with Kubernetes health probes and Prometheus metrics."""
@@ -288,6 +317,8 @@ def create_health_router(get_store: Callable[[], Any]) -> APIRouter:
     @router.get("/metrics", tags=["health"])
     async def metrics() -> Response:
         """Prometheus metrics endpoint."""
-        return Response(content=generate_latest(), media_type="text/plain; version=0.0.4; charset=utf-8")
+        return Response(
+            content=generate_latest(), media_type="text/plain; version=0.0.4; charset=utf-8"
+        )
 
     return router

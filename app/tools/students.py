@@ -1,7 +1,13 @@
+from typing import TYPE_CHECKING, Any
+
+from ..access import Caller
 from .registry import tool
 
+if TYPE_CHECKING:
+    from ..store import Store
 
-def render_student(s: dict) -> dict:
+
+def render_student(s: dict[str, Any]) -> dict[str, Any]:
     """Public view of a student. Phone numbers and parent ids are deliberately left out."""
     return {k: s[k] for k in ("student_id", "name", "grade", "coach_id", "status")}
 
@@ -20,12 +26,9 @@ def render_student(s: dict) -> dict:
             "description": "Optional name or part of a name to filter by, e.g. 'aarav'.",
         }
     },
-    examples=[
-        {"name": "aarav"},
-        {}
-    ],
+    examples=[{"name": "aarav"}, {}],
 )
-def list_students(store, caller, args):
+def list_students(store: "Store", caller: Caller, args: dict[str, Any]) -> dict[str, Any]:
     students = [store.students[i] for i in caller.student_ids]
     if "name" in args:
         words = args["name"].casefold().split()

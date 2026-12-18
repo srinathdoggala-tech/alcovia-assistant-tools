@@ -1,13 +1,18 @@
 """Action tools. Each validates everything first, then changes state and appends to the action log.
 Refused calls change nothing and are not logged."""
+
 import re
+from typing import TYPE_CHECKING, Any
 
 from .. import policy
-from ..access import require_session, require_student
+from ..access import Caller, require_session, require_student
 from ..errors import clarify, invalid
 from ..timeutil import MissingTimezone, iso, parse_aware
 from .records import render_session
 from .registry import student_id_property, tool
+
+if TYPE_CHECKING:
+    from ..store import Store
 
 
 @tool(
@@ -39,20 +44,36 @@ ERROR GUIDANCE FOR THE MODEL:
 
 On success returns the updated session with new start time.""",
     {
-        "session_id": {"type": "string", "minLength": 1, "maxLength": 20,
-                       "description": "Session id such as 'S005', from list_sessions."},
-        "new_datetime": {"type": "string", "minLength": 1, "maxLength": 40,
-                         "description": "New start, ISO-8601 with offset, e.g. '2026-12-28T17:30:00+05:30'."},
-        "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 64,
-                            "description": "Optional. Unique key to prevent duplicate execution. Same key returns cached result."},
+        "session_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20,
+            "description": "Session id such as 'S005', from list_sessions.",
+        },
+        "new_datetime": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "New start, ISO-8601 with offset, e.g. '2026-12-28T17:30:00+05:30'.",
+        },
+        "idempotency_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Optional. Unique key to prevent duplicate execution. Same key returns cached result.",
+        },
     },
     required=["session_id", "new_datetime"],
     examples=[
         {"session_id": "S005", "new_datetime": "2026-12-28T17:30:00+05:30"},
-        {"session_id": "S005", "new_datetime": "2026-12-28T17:30:00+05:30", "idempotency_key": "idem-reschedule-001"},
+        {
+            "session_id": "S005",
+            "new_datetime": "2026-12-28T17:30:00+05:30",
+            "idempotency_key": "idem-reschedule-001",
+        },
     ],
 )
-def reschedule_session(store, caller, args):
+def reschedule_session(store: "Store", caller: Caller, args: dict[str, Any]) -> dict[str, Any]:
     for name in ("session_id", "new_datetime"):
         if name not in args:
             raise invalid(f"'{name}' is required.")
@@ -63,10 +84,14 @@ def reschedule_session(store, caller, args):
     try:
         new_start = parse_aware(args["new_datetime"])
     except MissingTimezone:
-        raise clarify("new_datetime has no timezone offset. Ask the user for the time zone "
-                      "(India is +05:30) and send e.g. 2026-12-28T17:30:00+05:30.") from None
+        raise clarify(
+            "new_datetime has no timezone offset. Ask the user for the time zone "
+            "(India is +05:30) and send e.g. 2026-12-28T17:30:00+05:30."
+        ) from None
     except ValueError:
-        raise invalid("new_datetime is not a valid ISO-8601 datetime, e.g. 2026-12-28T17:30:00+05:30.") from None
+        raise invalid(
+            "new_datetime is not a valid ISO-8601 datetime, e.g. 2026-12-28T17:30:00+05:30."
+        ) from None
 
     idempotency_key = args.get("idempotency_key")
     canonical_request = {"session_id": session["session_id"], "new_start": iso(new_start)}
@@ -74,22 +99,31 @@ def reschedule_session(store, caller, args):
         exists, cached = store.check_idempotency(
             caller.caller_id, caller.role, "reschedule_session", idempotency_key, canonical_request
         )
-        if exists:
+        if exists and cached is not None:
             return cached
 
     policy.check_reschedule(store, session, new_start)
 
     result = render_session({**session, "start": new_start})
 
-    def apply():
+    def apply() -> None:
         session["start"] = new_start
-        store.reschedules.append({"session_id": session["session_id"], "student_id": session["student_id"],
-                                  "month": (new_start.year, new_start.month)})
+        store.reschedules.append(
+            {
+                "session_id": session["session_id"],
+                "student_id": session["student_id"],
+                "month": (new_start.year, new_start.month),
+            }
+        )
 
     cached = store.commit(
         "reschedule_session",
         caller,
-        {"session_id": session["session_id"], "old_start": iso(session["start"]), "new_start": iso(new_start)},
+        {
+            "session_id": session["session_id"],
+            "old_start": iso(session["start"]),
+            "new_start": iso(new_start),
+        },
         {"session": result},
         apply,
         idempotency_key=idempotency_key,
@@ -120,20 +154,42 @@ IDEMPOTENCY: Optional 'idempotency_key' parameter. If provided, repeated calls b
 with the same key and arguments return the original result without re-applying the action.""",
     {
         "student_id": student_id_property(),
-        "reason": {"type": "string", "minLength": 2, "maxLength": 50, "pattern": r"[A-Za-z][A-Za-z0-9 _-]*",
-                   "description": "Short label, e.g. 'mentor_change', 'scheduling', 'progress_concern', 'complaint'."},
-        "summary": {"type": "string", "minLength": 5, "maxLength": 2000,
-                    "description": "What the coach needs to know and what the user is asking for."},
-        "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 64,
-                            "description": "Optional. Unique key to prevent duplicate execution. Same key returns cached result."},
+        "reason": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 50,
+            "pattern": r"[A-Za-z][A-Za-z0-9 _-]*",
+            "description": "Short label, e.g. 'mentor_change', 'scheduling', 'progress_concern', 'complaint'.",
+        },
+        "summary": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 2000,
+            "description": "What the coach needs to know and what the user is asking for.",
+        },
+        "idempotency_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Optional. Unique key to prevent duplicate execution. Same key returns cached result.",
+        },
     },
     required=["student_id", "reason", "summary"],
     examples=[
-        {"student_id": "ST001", "reason": "mentor_change", "summary": "Parent asked to change mentor due to scheduling conflict"},
-        {"student_id": "ST001", "reason": "mentor_change", "summary": "Parent asked to change mentor due to scheduling conflict", "idempotency_key": "idem-escalate-001"},
+        {
+            "student_id": "ST001",
+            "reason": "mentor_change",
+            "summary": "Parent asked to change mentor due to scheduling conflict",
+        },
+        {
+            "student_id": "ST001",
+            "reason": "mentor_change",
+            "summary": "Parent asked to change mentor due to scheduling conflict",
+            "idempotency_key": "idem-escalate-001",
+        },
     ],
 )
-def escalate_to_coach(store, caller, args):
+def escalate_to_coach(store: "Store", caller: Caller, args: dict[str, Any]) -> dict[str, Any]:
     student = require_student(store, caller, args.get("student_id"))
     for name in ("reason", "summary"):
         if name not in args:
@@ -146,12 +202,21 @@ def escalate_to_coach(store, caller, args):
         exists, cached = store.check_idempotency(
             caller.caller_id, caller.role, "escalate_to_coach", idempotency_key, audit_args
         )
-        if exists:
+        if exists and cached is not None:
             return cached
 
-    task = {"task_id": store.next_id("T", store.tasks), "student_id": student["student_id"],
-            "coach_id": student["coach_id"], "reason": reason}
-    record = {**task, "summary": args["summary"], "created_by": caller.caller_id, "created_by_role": caller.role}
+    task = {
+        "task_id": store.next_id("T", store.tasks),
+        "student_id": student["student_id"],
+        "coach_id": student["coach_id"],
+        "reason": reason,
+    }
+    record = {
+        **task,
+        "summary": args["summary"],
+        "created_by": caller.caller_id,
+        "created_by_role": caller.role,
+    }
 
     cached = store.commit(
         "escalate_to_coach",
@@ -180,17 +245,33 @@ IDEMPOTENCY: Optional 'idempotency_key' parameter. If provided, repeated calls b
 with the same key and arguments return the original result without re-applying the action.""",
     {
         "student_id": student_id_property("The student the feedback is about."),
-        "text": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "The feedback, in the user's words."},
-        "idempotency_key": {"type": "string", "minLength": 1, "maxLength": 64,
-                            "description": "Optional. Unique key to prevent duplicate execution. Same key returns cached result."},
+        "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "description": "The feedback, in the user's words.",
+        },
+        "idempotency_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Optional. Unique key to prevent duplicate execution. Same key returns cached result.",
+        },
     },
     required=["student_id", "text"],
     examples=[
-        {"student_id": "ST001", "text": "The workshop was too fast. I couldn't finish the exercise."},
-        {"student_id": "ST001", "text": "The workshop was too fast. I couldn't finish the exercise.", "idempotency_key": "idem-feedback-001"},
+        {
+            "student_id": "ST001",
+            "text": "The workshop was too fast. I couldn't finish the exercise.",
+        },
+        {
+            "student_id": "ST001",
+            "text": "The workshop was too fast. I couldn't finish the exercise.",
+            "idempotency_key": "idem-feedback-001",
+        },
     ],
 )
-def log_feedback(store, caller, args):
+def log_feedback(store: "Store", caller: Caller, args: dict[str, Any]) -> dict[str, Any]:
     student = require_student(store, caller, args.get("student_id"))
     if "text" not in args:
         raise invalid("'text' is required.")
@@ -201,11 +282,19 @@ def log_feedback(store, caller, args):
         exists, cached = store.check_idempotency(
             caller.caller_id, caller.role, "log_feedback", idempotency_key, audit_args
         )
-        if exists:
+        if exists and cached is not None:
             return cached
 
-    feedback = {"feedback_id": store.next_id("FB", store.feedback), "student_id": student["student_id"]}
-    record = {**feedback, "text": args["text"], "created_by": caller.caller_id, "created_by_role": caller.role}
+    feedback = {
+        "feedback_id": store.next_id("FB", store.feedback),
+        "student_id": student["student_id"],
+    }
+    record = {
+        **feedback,
+        "text": args["text"],
+        "created_by": caller.caller_id,
+        "created_by_role": caller.role,
+    }
 
     cached = store.commit(
         "log_feedback",

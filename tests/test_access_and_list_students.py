@@ -1,4 +1,5 @@
 """Phase 1: identity, the permission gate, the envelope, and list_students."""
+
 import json
 
 import pytest
@@ -54,21 +55,49 @@ def test_shared_parentage_both_parents_see_the_child(call):
 
 def test_sample_call_matches_exactly(call):
     resp = call("list_students", "P001", "parent")
-    assert resp == {"ok": True, "data": {"students": [
-        {"student_id": "ST001", "name": "Ishaan Verma", "grade": 8, "coach_id": "C01", "status": "active"}]}}
+    assert resp == {
+        "ok": True,
+        "data": {
+            "students": [
+                {
+                    "student_id": "ST001",
+                    "name": "Ishaan Verma",
+                    "grade": 8,
+                    "coach_id": "C01",
+                    "status": "active",
+                }
+            ]
+        },
+    }
 
 
 def test_no_private_fields_leak_in_student_view(call):
     s = call("list_students", "C01", "coach")["data"]["students"][0]
-    assert set(s) == {"student_id", "name", "grade", "coach_id", "status"}  # no phone, no parent_ids
+    assert set(s) == {
+        "student_id",
+        "name",
+        "grade",
+        "coach_id",
+        "status",
+    }  # no phone, no parent_ids
     assert "90000" not in json.dumps(call("list_students", "C01", "coach"))
 
 
 # ---- identity is checked, not trusted ------------------------------------
-@pytest.mark.parametrize("caller,role", [
-    ("P001", "teen"), ("ST001", "parent"), ("C01", "parent"), ("P001", "coach"),
-    ("ST001", "coach"), ("C01", "teen"), ("P999", "parent"), ("ST999", "teen"), ("C99", "coach"),
-])
+@pytest.mark.parametrize(
+    "caller,role",
+    [
+        ("P001", "teen"),
+        ("ST001", "parent"),
+        ("C01", "parent"),
+        ("P001", "coach"),
+        ("ST001", "coach"),
+        ("C01", "teen"),
+        ("P999", "parent"),
+        ("ST999", "teen"),
+        ("C99", "coach"),
+    ],
+)
 def test_caller_must_exist_in_the_table_for_their_role(call, caller, role):
     assert code(call("list_students", caller, role)) == "forbidden"
 
@@ -135,7 +164,9 @@ def test_paused_student_is_still_listed_with_status(call):
 
 # ---- HTTP layer ----------------------------------------------------------
 def test_http_roundtrip_and_envelope(client):
-    r = client.post("/tools/list_students", json={"caller_id": "P001", "role": "parent", "args": {}})
+    r = client.post(
+        "/tools/list_students", json={"caller_id": "P001", "role": "parent", "args": {}}
+    )
     assert r.status_code == 200 and r.json()["ok"] is True
 
 
@@ -146,21 +177,35 @@ def test_http_missing_args_defaults_to_empty(client):
 
 @pytest.mark.parametrize("raw", [b"", b"not json", b"[]", b'"x"', b"null", b"123"])
 def test_http_garbage_bodies_are_invalid_request(client, raw):
-    r = client.post("/tools/list_students", content=raw, headers={"content-type": "application/json"})
+    r = client.post(
+        "/tools/list_students", content=raw, headers={"content-type": "application/json"}
+    )
     assert r.json()["error"]["code"] == "invalid_request"
 
 
-@pytest.mark.parametrize("raw", [b"[" * 200000, b'{"a":' * 100000, b'\xff\xfe{"a":1}', b"9" * 100000,
-                                 b'{"caller_id":"P001","role":"parent","args":{"name":' + b"[" * 900 + b"]" * 900 + b"}}"],
-                         ids=["deep-array", "deep-object", "bad-utf8", "huge-number", "deep-inside-args"])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"[" * 200000,
+        b'{"a":' * 100000,
+        b'\xff\xfe{"a":1}',
+        b"9" * 100000,
+        b'{"caller_id":"P001","role":"parent","args":{"name":' + b"[" * 900 + b"]" * 900 + b"}}",
+    ],
+    ids=["deep-array", "deep-object", "bad-utf8", "huge-number", "deep-inside-args"],
+)
 def test_http_hostile_bodies_get_an_envelope_never_a_500(client, raw):
-    r = client.post("/tools/list_students", content=raw, headers={"content-type": "application/json"})
+    r = client.post(
+        "/tools/list_students", content=raw, headers={"content-type": "application/json"}
+    )
     assert r.status_code == 200
     assert r.json()["ok"] is False and r.json()["error"]["code"] == "invalid_request"
 
 
 def test_http_args_must_be_an_object(client):
-    r = client.post("/tools/list_students", json={"caller_id": "P001", "role": "parent", "args": [1]})
+    r = client.post(
+        "/tools/list_students", json={"caller_id": "P001", "role": "parent", "args": [1]}
+    )
     assert r.json()["error"]["code"] == "invalid_request"
 
 
@@ -178,4 +223,9 @@ def test_http_reset_endpoint(client):
 def test_error_envelope_shape(call):
     resp = call("list_students", "P999", "parent")
     assert set(resp) == {"ok", "error"} and set(resp["error"]) == {"code", "message"}
-    assert resp["error"]["code"] in {"forbidden", "not_found", "invalid_request", "needs_clarification"}
+    assert resp["error"]["code"] in {
+        "forbidden",
+        "not_found",
+        "invalid_request",
+        "needs_clarification",
+    }

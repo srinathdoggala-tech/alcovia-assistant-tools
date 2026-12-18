@@ -1,4 +1,5 @@
 """Property-based tests using Hypothesis - tests invariants that must ALWAYS hold."""
+
 import atexit
 import json
 import tempfile
@@ -62,8 +63,9 @@ def valid_student_for_caller(draw, caller_id, role):
 def invalid_student_id(draw):
     """Generate student IDs that don't exist."""
     return draw(
-        st.text(alphabet=st.characters(whitelist_categories=("Lu", "Nd")), min_size=4, max_size=10)
-        .filter(lambda x: not x.startswith("ST"))
+        st.text(
+            alphabet=st.characters(whitelist_categories=("Lu", "Nd")), min_size=4, max_size=10
+        ).filter(lambda x: not x.startswith("ST"))
     )
 
 
@@ -80,8 +82,12 @@ class TestAuthorizationProperties:
     def test_caller_always_gets_consistent_scope(self, caller):
         """Same caller always gets same student set."""
         caller_id, role = caller
-        r1 = call_tool(_READ_STORE, "list_students", {"caller_id": caller_id, "role": role, "args": {}})
-        r2 = call_tool(_READ_STORE, "list_students", {"caller_id": caller_id, "role": role, "args": {}})
+        r1 = call_tool(
+            _READ_STORE, "list_students", {"caller_id": caller_id, "role": role, "args": {}}
+        )
+        r2 = call_tool(
+            _READ_STORE, "list_students", {"caller_id": caller_id, "role": role, "args": {}}
+        )
         assert r1 == r2, "Caller scope must be deterministic"
 
     @settings(max_examples=200, deadline=None)
@@ -103,7 +109,9 @@ class TestAuthorizationProperties:
     def test_cannot_access_other_family_students(self, caller):
         """Caller can never access students outside their scope."""
         caller_id, role = caller
-        resp = call_tool(_READ_STORE, "list_students", {"caller_id": caller_id, "role": role, "args": {}})
+        resp = call_tool(
+            _READ_STORE, "list_students", {"caller_id": caller_id, "role": role, "args": {}}
+        )
         allowed = {s["student_id"] for s in resp["data"]["students"]}
         all_students = set(_READ_STORE.students.keys())
         forbidden_ids = all_students - allowed
@@ -157,7 +165,10 @@ class TestSchedulingProperties:
                 student_id = session["student_id"]
                 mentor_id = session["mentor_id"]
                 for other in store.sessions.values():
-                    if other["session_id"] == session["session_id"] or other["status"] != "scheduled":
+                    if (
+                        other["session_id"] == session["session_id"]
+                        or other["status"] != "scheduled"
+                    ):
                         continue
                     if other["student_id"] != student_id and other["mentor_id"] != mentor_id:
                         continue
@@ -277,9 +288,9 @@ class TestDataIntegrityProperties:
             assert student["coach_id"] in _READ_STORE.coaches, (
                 f"Student {student['student_id']} has unknown coach {student['coach_id']}"
             )
-            assert student["student_id"] in _READ_STORE.coaches[student["coach_id"]]["student_ids"], (
-                f"Coach {student['coach_id']} doesn't list student {student['student_id']}"
-            )
+            assert (
+                student["student_id"] in _READ_STORE.coaches[student["coach_id"]]["student_ids"]
+            ), f"Coach {student['coach_id']} doesn't list student {student['student_id']}"
 
     def test_parent_student_mapping_consistent(self):
         """Every student's parents exist and list that student."""
@@ -360,7 +371,9 @@ class TestActionLogProperties:
 
     @settings(max_examples=50, deadline=None)
     @given(
-        key=st.text(alphabet=st.characters(whitelist_categories=("L", "N")), min_size=1, max_size=24),
+        key=st.text(
+            alphabet=st.characters(whitelist_categories=("L", "N")), min_size=1, max_size=24
+        ),
         second_tool=st.sampled_from(["escalate_to_coach", "log_feedback"]),
     )
     def test_idempotency_key_isolated_across_callers_and_tools(self, key, second_tool):
@@ -398,7 +411,12 @@ class TestActionLogProperties:
             assert not probe["ok"] and probe["error"]["code"] == "forbidden"
 
             second_args = (
-                {"student_id": "ST001", "reason": "other", "summary": "Follow up", "idempotency_key": key}
+                {
+                    "student_id": "ST001",
+                    "reason": "other",
+                    "summary": "Follow up",
+                    "idempotency_key": key,
+                }
                 if second_tool == "escalate_to_coach"
                 else {"student_id": "ST001", "text": "Doing great", "idempotency_key": key}
             )
@@ -408,12 +426,20 @@ class TestActionLogProperties:
                 {"caller_id": "P001", "role": "parent", "args": second_args},
             )
             assert r_p001["ok"]
-            entity = r_p001["data"]["task"] if second_tool == "escalate_to_coach" else r_p001["data"]["feedback"]
+            entity = (
+                r_p001["data"]["task"]
+                if second_tool == "escalate_to_coach"
+                else r_p001["data"]["feedback"]
+            )
             assert entity["student_id"] == "ST001"
             assert "session" not in r_p001["data"]
 
     @settings(max_examples=50, deadline=None)
-    @given(key=st.text(alphabet=st.characters(whitelist_categories=("L", "N")), min_size=1, max_size=24))
+    @given(
+        key=st.text(
+            alphabet=st.characters(whitelist_categories=("L", "N")), min_size=1, max_size=24
+        )
+    )
     def test_idempotency_key_argument_mismatch_rejected(self, key):
         """Reusing an idempotency_key with modified arguments fails without duplicating logs."""
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -504,7 +530,10 @@ class TestStateMutationProperties:
             for other in store.sessions.values():
                 if other["session_id"] == session["session_id"] or other["status"] != "scheduled":
                     continue
-                if other["student_id"] != session["student_id"] and other["mentor_id"] != session["mentor_id"]:
+                if (
+                    other["student_id"] != session["student_id"]
+                    and other["mentor_id"] != session["mentor_id"]
+                ):
                     continue
                 other_end = other["start"] + timedelta(minutes=other["duration_min"])
                 if target_start < other_end and other["start"] < target_end:
@@ -533,10 +562,16 @@ class TestStateMutationProperties:
                 resp = call_tool(
                     store,
                     "list_sessions",
-                    {"caller_id": c_id, "role": c_role, "args": {"student_id": student_id, "status": "upcoming"}},
+                    {
+                        "caller_id": c_id,
+                        "role": c_role,
+                        "args": {"student_id": student_id, "status": "upcoming"},
+                    },
                 )
                 assert resp["ok"]
                 times = [
-                    s["start"] for s in resp["data"]["sessions"] if s["session_id"] == session["session_id"]
+                    s["start"]
+                    for s in resp["data"]["sessions"]
+                    if s["session_id"] == session["session_id"]
                 ]
                 assert times == [new_time], f"Reschedule not visible to {c_role} {c_id}"

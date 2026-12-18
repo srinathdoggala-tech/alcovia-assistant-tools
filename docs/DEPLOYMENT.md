@@ -108,7 +108,9 @@ spec:
 
 ```bash
 ruff check .
+ruff format --check .
 mypy app/
 pytest -q
-python -m mutmut run --paths-to-mutate=app/ --runner="python -m pytest -x -q"
+# Mutation testing uses POSIX os.fork (run inside Linux/WSL/Docker on Windows):
+docker run --rm -v ${PWD}:/work -w /work python:3.11-slim bash -c "pip install -e '.[dev]' mutmut && mutmut run && mutmut results"
 ```

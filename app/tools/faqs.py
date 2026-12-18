@@ -1,19 +1,36 @@
 """search_faqs: small, explainable keyword ranking. It prefers returning nothing to returning a near miss."""
+
 import math
 import re
+from typing import TYPE_CHECKING, Any
 
-from ..access import visible_faq_audiences
+from ..access import Caller, visible_faq_audiences
 from ..errors import invalid
 from .registry import tool
 
-STOPWORDS = set("""a an and are as at be but by can could do does for from get go has have how i if in is it its
+if TYPE_CHECKING:
+    from ..store import Store
+
+STOPWORDS = set(
+    """a an and are as at be but by can could do does for from get go has have how i if in is it its
 me my of on or our please should so tell that the their there this to us was we what when where which who why
-will with would you your about any he his him she her they them son daughter back""".split())
+will with would you your about any he his him she her they them son daughter back""".split()
+)
 # Words people use for the same thing as an FAQ's wording. Only genuine equivalents belong here.
-SYNONYMS = {"move": "reschedule", "moved": "reschedule", "moving": "reschedule", "postpone": "reschedule",
-            "postponed": "reschedule", "shift": "reschedule", "rebook": "reschedule",
-            "programme": "program", "reimburse": "refund", "reimbursement": "refund", "money": "refund",
-            "see": "visible"}
+SYNONYMS = {
+    "move": "reschedule",
+    "moved": "reschedule",
+    "moving": "reschedule",
+    "postpone": "reschedule",
+    "postponed": "reschedule",
+    "shift": "reschedule",
+    "rebook": "reschedule",
+    "programme": "program",
+    "reimburse": "refund",
+    "reimbursement": "refund",
+    "money": "refund",
+    "see": "visible",
+}
 MAX_RESULTS = 3
 
 
@@ -29,17 +46,19 @@ def _stem(word: str) -> str:
     return word.rstrip("e")
 
 
-def tokens(text: str) -> set:
+def tokens(text: str) -> set[str]:
     words = re.findall(r"[a-z0-9]+", text.lower().replace("'s", ""))
     return {_stem(w) for w in words if w not in STOPWORDS}
 
 
-def search(faqs: list, query: str) -> list:
+def search(faqs: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
     wanted = tokens(query)
     if not wanted:
         raise invalid("The query has no searchable words. Ask the user what they want to know.")
     docs = [(f, tokens(f["question"]), tokens(f["answer"])) for f in faqs]
-    idf = {t: math.log(1 + len(docs) / (1 + sum(t in q or t in a for _, q, a in docs))) for t in wanted}
+    idf = {
+        t: math.log(1 + len(docs) / (1 + sum(t in q or t in a for _, q, a in docs))) for t in wanted
+    }
     scored = []
     for faq, q, a in docs:
         hits = {t for t in wanted if t in q or t in a}
@@ -61,8 +80,14 @@ def search(faqs: list, query: str) -> list:
     plain words. Only current answers are returned and the caller only gets FAQs they are allowed to see.
     An empty 'results' list means the FAQs do not cover the question: tell the user you don't have that
     information (and offer escalate_to_coach) instead of improvising an answer. Errors: invalid_request if the query is empty or has no searchable words.""",
-    {"query": {"type": "string", "minLength": 1, "maxLength": 300,
-               "description": "The question in plain words, e.g. 'how long is a mentor session'."}},
+    {
+        "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "The question in plain words, e.g. 'how long is a mentor session'.",
+        }
+    },
     required=["query"],
     examples=[
         {"query": "how long is a mentor session"},
@@ -70,10 +95,14 @@ def search(faqs: list, query: str) -> list:
         {"query": "can we move Thursday's session"},
     ],
 )
-def search_faqs(store, caller, args):
+def search_faqs(store: "Store", caller: Caller, args: dict[str, Any]) -> dict[str, Any]:
     if "query" not in args:
         raise invalid("'query' is required.")
     audiences = visible_faq_audiences(caller)
     visible = [f for f in store.faqs if f["audience"] in audiences]
-    return {"results": [{k: f[k] for k in ("faq_id", "question", "answer", "updated_at")}
-                        for f in search(visible, args["query"])]}
+    return {
+        "results": [
+            {k: f[k] for k in ("faq_id", "question", "answer", "updated_at")}
+            for f in search(visible, args["query"])
+        ]
+    }

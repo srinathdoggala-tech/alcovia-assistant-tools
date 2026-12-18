@@ -1,10 +1,19 @@
 """Phase 5: GET /tools is the only thing a model reads, so check it is complete and truthful."""
+
 import pytest
 
 from tests.test_access_and_list_students import load
 
-EXPECTED = {"list_students", "get_roadmap", "list_sessions", "get_progress", "search_faqs",
-            "reschedule_session", "escalate_to_coach", "log_feedback"}
+EXPECTED = {
+    "list_students",
+    "get_roadmap",
+    "list_sessions",
+    "get_progress",
+    "search_faqs",
+    "reschedule_session",
+    "escalate_to_coach",
+    "log_feedback",
+}
 SAMPLE_ARGS = {s["tool"]: s["request"]["args"] for s in load("sample_calls.json")}
 
 
@@ -21,12 +30,16 @@ def test_exactly_the_eight_tools_are_listed(tools):
 def test_each_tool_is_fully_described(tools, name):
     t = tools[name]
     schema = t["input_schema"]
-    assert len(t["description"]) > 150, "a model needs to know when to call this and what errors mean"
+    assert len(t["description"]) > 150, (
+        "a model needs to know when to call this and what errors mean"
+    )
     assert schema["type"] == "object" and schema["additionalProperties"] is False
     assert set(schema["required"]) <= set(schema["properties"])
     assert t["parameters"] == schema
     for prop, spec in schema["properties"].items():
-        assert spec["type"] == "string" and spec.get("description"), f"{name}.{prop} needs a description"
+        assert spec["type"] == "string" and spec.get("description"), (
+            f"{name}.{prop} needs a description"
+        )
 
 
 @pytest.mark.parametrize("name", sorted(EXPECTED))
@@ -45,10 +58,14 @@ def test_actions_are_labelled_as_real_and_reads_are_not_confused_with_them(tools
 
 def test_reschedule_description_matches_the_enforced_rules(tools):
     from app import policy
+
     d = tools["reschedule_session"]["description"]
     assert f"{int(policy.MIN_NOTICE.total_seconds() // 3600)} hours" in d
     # Updated to match new description with CALENDAR MONTH phrasing
-    assert f"{policy.MAX_RESCHEDULES_PER_MONTH} rescheduled sessions per student per CALENDAR MONTH" in d
+    assert (
+        f"{policy.MAX_RESCHEDULES_PER_MONTH} rescheduled sessions per student per CALENDAR MONTH"
+        in d
+    )
     assert "Dec 30" in d  # description uses "Dec 30 – Jan 3"
     # 07:00-21:00 window was removed as it's not required by the assignment
     assert "07:00" not in d and "21:00" not in d
@@ -72,5 +89,10 @@ def test_the_served_schema_is_the_enforced_schema(call):
 
 def test_required_arguments_missing_never_crash_any_tool(call):
     for name in EXPECTED:
-        r = call(name, "P004", "parent")  # P004 has two children -> also exercises needs_clarification
-        assert r["ok"] or r["error"]["code"] in {"invalid_request", "needs_clarification"}, (name, r)
+        r = call(
+            name, "P004", "parent"
+        )  # P004 has two children -> also exercises needs_clarification
+        assert r["ok"] or r["error"]["code"] in {"invalid_request", "needs_clarification"}, (
+            name,
+            r,
+        )

@@ -8,17 +8,17 @@ class ToolError(Exception):
         self.message = message
 
 
-def forbidden(message):
+def forbidden(message: str) -> ToolError:
     return ToolError("forbidden", message)
 
 
-def not_found(message):
+def not_found(message: str) -> ToolError:
     return ToolError("not_found", message)
 
 
-def invalid(message):
+def invalid(message: str) -> ToolError:
     return ToolError("invalid_request", message)
 
 
-def clarify(message):
+def clarify(message: str) -> ToolError:
     return ToolError("needs_clarification", message)

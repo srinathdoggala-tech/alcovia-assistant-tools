@@ -112,13 +112,13 @@ sequenceDiagram
 | **ADR-004** | Internal Note Isolation | Whitelist safe fields in projections (`render_session`, `student_view`) | Neutralizes `S010` prompt injection and hides internal coach annotations |
 | **ADR-005** | Target Calendar-Month Quota | Count distinct `session_id` values per `(student_id, new_start.year, new_start.month)` | Faithful to FAQ `F017` ("up to 3 sessions a month") without penalizing future months for Dec moves |
 | **ADR-006** | Non-Destructive `S068` Handling | Keep `S068` (`2027-01-03`) `scheduled` and attach a winter-break read `warnings` note | Lets `ST015`/parent see their upcoming session and reschedule it out of winter break without losing data |
-| **ADR-007** | Scoped Idempotency Keys | Keyed on `(caller_id, role, tool_name, key)` + canonical args digest, post-AuthZ | Prevents replay leaks across callers/tools and catches accidental key reuse with changed args |
+| **ADR-007** | Scoped Idempotency Keys | Keyed on `(caller_id, role, tool_name, key)` + canonical args digest, post-AuthZ & replayed | Prevents replay leaks across callers/tools, catches changed-args reuse, and survives restarts |
 | **ADR-008** | Write-Ahead `fsync` + Rollback | `open("ab", buffering=0)` + `os.fsync()` + `truncate(offset)` + `replay_actions_log()` | Prevents `O(N^2)` log rewrites, avoids partial-line corruption, and enables clean restart recovery |
 | **ADR-009** | Pre-Resolve Path Guard | `has_unsafe_path_input()` inspects `..` and `\x00` before `Path.resolve().is_relative_to()` | Catches traversal strings that `Path.resolve()` would otherwise silently collapse |
 
 ---
 
-## Test Suite Breakdown (414 Tests)
+## Test Suite Breakdown (417 Tests)
 
 | File | Tests | Scope |
 |---|---|---|
@@ -126,9 +126,9 @@ sequenceDiagram
 | `tests/test_actions.py` | 128 | Reschedule rules, calendar-month independence, `S068` workflow, escalation, feedback, idempotency |
 | `tests/test_adversarial.py` | 31 | Enumeration defense, depth/surrogate fuzzing, concurrency races, E2E HTTP server replay |
 | `tests/test_faqs.py` | 38 | Duplicate supersession (`F016`/`F017`/`F021`), coach-only internal FAQs, search ranking |
-| `tests/test_ops_and_security.py` | 13 | Health probes, Prometheus cardinality, IP/caller rate limits, 1MB stream cap, `fsync`/replay, `RESET_TOKEN`, DI |
+| `tests/test_ops_and_security.py` | 16 | Health probes, Prometheus cardinality, IP/caller rate limits, 1MB stream cap, dup JSON keys, `fsync`/idem replay, lazy import, DI |
 | `tests/test_property_based.py` | 17 | Hypothesis `@given` invariants (authZ, overlaps, winter break, 12h notice, cross-caller idempotency) & integrity |
 | `tests/test_read_tools.py` | 69 | Privacy filtering, `ST002` contradiction caveat, `S006`/`st003`/`S057`/`Z` dataset quirks |
 | `tests/test_store.py` | 11 | Deterministic load normalization & clean-state assertions |
 | `tests/test_tool_descriptions.py` | 23 | `GET /tools` schema fidelity, error guidance, prompt-injection disclaimers, policy alignment |
-| **Total** | **414** | **All passing (`pytest -q`, `ruff check .`, `mypy app/`)** |
+| **Total** | **417** | **All passing (`pytest -q`, `ruff check .`, `ruff format --check .`, `mypy app/` strict)** |

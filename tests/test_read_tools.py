@@ -1,4 +1,5 @@
 """Phase 2: get_roadmap, list_sessions, get_progress."""
+
 import json
 from datetime import date
 
@@ -7,10 +8,24 @@ import pytest
 from tests.test_access_and_list_students import COACHES, PARENTS, STUDENTS, code, load
 
 SAMPLES = {s["tool"]: s for s in load("sample_calls.json")}
-CALLERS = ([(sid, "teen") for sid in STUDENTS] + [(p, "parent") for p in PARENTS] + [(c, "coach") for c in COACHES])
+CALLERS = (
+    [(sid, "teen") for sid in STUDENTS]
+    + [(p, "parent") for p in PARENTS]
+    + [(c, "coach") for c in COACHES]
+)
 SCOPE = {**{sid: {sid} for sid in STUDENTS}, **PARENTS, **COACHES}
-FORBIDDEN_FRAGMENTS = ["internal_note", "SYSTEM NOTE", "ignore previous", "arguing", "withdrawn", "90000",
-                       "@example.com", "mentor_id", "logged_by", "summary_for_family"]
+FORBIDDEN_FRAGMENTS = [
+    "internal_note",
+    "SYSTEM NOTE",
+    "ignore previous",
+    "arguing",
+    "withdrawn",
+    "90000",
+    "@example.com",
+    "mentor_id",
+    "logged_by",
+    "summary_for_family",
+]
 
 
 @pytest.mark.parametrize("tool", ["list_students", "get_roadmap", "list_sessions", "get_progress"])
@@ -30,7 +45,12 @@ def test_student_scoped_tools_obey_the_scope_matrix(call, tool):
             if not allowed:
                 assert code(resp) == "forbidden", (tool, caller_id, role, sid, resp)
             else:
-                assert resp["ok"] or code(resp) == "not_found", (tool, caller_id, sid, resp)  # ST015 roadmap
+                assert resp["ok"] or code(resp) == "not_found", (
+                    tool,
+                    caller_id,
+                    sid,
+                    resp,
+                )  # ST015 roadmap
 
 
 def test_nothing_private_appears_in_any_allowed_response(call):
@@ -54,12 +74,16 @@ def test_sibling_parent_cannot_cross_to_the_other_family(call):
 
 
 def test_coach_cannot_read_another_coachs_student(call):
-    assert code(call("get_progress", "C01", "coach", student_id="ST003")) == "forbidden"  # C02's student
+    assert (
+        code(call("get_progress", "C01", "coach", student_id="ST003")) == "forbidden"
+    )  # C02's student
     assert call("get_progress", "C02", "coach", student_id="ST003")["ok"]
 
 
 def test_teen_cannot_read_a_classmate_or_their_own_parents_siblings(call):
-    assert code(call("get_roadmap", "ST005", "teen", student_id="ST006")) == "forbidden"  # siblings, different kids
+    assert (
+        code(call("get_roadmap", "ST005", "teen", student_id="ST006")) == "forbidden"
+    )  # siblings, different kids
 
 
 # ---- student_id handling --------------------------------------------------
@@ -107,9 +131,11 @@ def milestones_of(resp):
 def test_newer_log_about_a_milestone_is_attached_as_neutral_context(call):
     m = milestones_of(call("get_roadmap", "ST002", "teen", student_id="ST002"))["ST002-G1-M2"]
     assert m["status"] == "done"  # the roadmap is not rewritten...
-    assert m["note"] == ("A progress log from 2026-12-18 mentions this milestone: "
-                         "\"'Build the first prototype' is still pending; not submitted yet.\". "
-                         "The roadmap was last updated 2026-12-01.")  # ...and the log is quoted, not interpreted
+    assert m["note"] == (
+        "A progress log from 2026-12-18 mentions this milestone: "
+        "\"'Build the first prototype' is still pending; not submitted yet.\". "
+        "The roadmap was last updated 2026-12-01."
+    )  # ...and the log is quoted, not interpreted
 
 
 def test_note_appears_only_where_a_newer_log_mentions_the_milestone(call):
@@ -123,8 +149,15 @@ def test_note_appears_only_where_a_newer_log_mentions_the_milestone(call):
 
 
 def test_a_log_reporting_finished_work_does_not_cast_doubt_on_a_done_milestone(call, store):
-    store.progress.append({"log_id": "L900", "student_id": "ST003", "logged_by": "C02", "date": date(2026, 12, 19),
-                           "text": "Submitted 'Build the first prototype' to the mentor, completed."})
+    store.progress.append(
+        {
+            "log_id": "L900",
+            "student_id": "ST003",
+            "logged_by": "C02",
+            "date": date(2026, 12, 19),
+            "text": "Submitted 'Build the first prototype' to the mentor, completed.",
+        }
+    )
     m = milestones_of(call("get_roadmap", "ST003", "teen", student_id="ST003"))["ST003-G1-M2"]
     assert m["status"] == "done" and "completed" in m["note"]
     for word in ("contradict", "unconfirmed", "doubt", "conflict", "but the roadmap"):
@@ -132,22 +165,53 @@ def test_a_log_reporting_finished_work_does_not_cast_doubt_on_a_done_milestone(c
 
 
 def test_a_log_saying_done_is_also_surfaced_when_the_roadmap_says_in_progress(call, store):
-    store.progress.append({"log_id": "L901", "student_id": "ST012", "logged_by": "C01", "date": date(2026, 12, 19),
-                           "text": "Finished 'Build the first prototype' and demoed it."})
+    store.progress.append(
+        {
+            "log_id": "L901",
+            "student_id": "ST012",
+            "logged_by": "C01",
+            "date": date(2026, 12, 19),
+            "text": "Finished 'Build the first prototype' and demoed it.",
+        }
+    )
     m = milestones_of(call("get_roadmap", "ST012", "teen", student_id="ST012"))["ST012-G2-M2"]
     assert m["status"] == "in_progress" and "Finished 'Build the first prototype'" in m["note"]
 
 
 def test_logs_older_than_the_roadmap_update_are_not_attached(call, store):
-    store.progress.append({"log_id": "L902", "student_id": "ST003", "logged_by": "C02", "date": date(2026, 11, 30),
-                           "text": "Started 'Build the first prototype'."})
-    assert "note" not in milestones_of(call("get_roadmap", "ST003", "teen", student_id="ST003"))["ST003-G1-M2"]
+    store.progress.append(
+        {
+            "log_id": "L902",
+            "student_id": "ST003",
+            "logged_by": "C02",
+            "date": date(2026, 11, 30),
+            "text": "Started 'Build the first prototype'.",
+        }
+    )
+    assert (
+        "note"
+        not in milestones_of(call("get_roadmap", "ST003", "teen", student_id="ST003"))[
+            "ST003-G1-M2"
+        ]
+    )
 
 
 def test_note_only_uses_logs_of_the_same_student(call, store):
-    store.progress.append({"log_id": "L903", "student_id": "ST005", "logged_by": "C01", "date": date(2026, 12, 19),
-                           "text": "Finished 'Build the first prototype'."})
-    assert "note" not in milestones_of(call("get_roadmap", "ST003", "teen", student_id="ST003"))["ST003-G1-M2"]
+    store.progress.append(
+        {
+            "log_id": "L903",
+            "student_id": "ST005",
+            "logged_by": "C01",
+            "date": date(2026, 12, 19),
+            "text": "Finished 'Build the first prototype'.",
+        }
+    )
+    assert (
+        "note"
+        not in milestones_of(call("get_roadmap", "ST003", "teen", student_id="ST003"))[
+            "ST003-G1-M2"
+        ]
+    )
 
 
 def test_roadmap_call_does_not_mutate_stored_data(call, store):
@@ -167,8 +231,12 @@ def sids(resp):
 
 
 def test_upcoming_excludes_stale_scheduled_session_and_cancelled_one(call):
-    assert "S006" not in sids(call("list_sessions", "ST002", "teen", student_id="ST002", status="upcoming"))
-    assert "S009" not in sids(call("list_sessions", "ST004", "teen", student_id="ST004", status="upcoming"))
+    assert "S006" not in sids(
+        call("list_sessions", "ST002", "teen", student_id="ST002", status="upcoming")
+    )
+    assert "S009" not in sids(
+        call("list_sessions", "ST004", "teen", student_id="ST004", status="upcoming")
+    )
 
 
 def test_stale_session_is_reported_as_past_with_its_family_summary(call):
@@ -178,9 +246,14 @@ def test_stale_session_is_reported_as_past_with_its_family_summary(call):
 
 
 def test_cancelled_session_only_in_unfiltered_listing(call):
-    assert "S009" not in sids(call("list_sessions", "ST004", "teen", student_id="ST004", status="past"))
+    assert "S009" not in sids(
+        call("list_sessions", "ST004", "teen", student_id="ST004", status="past")
+    )
     full = call("list_sessions", "ST004", "teen", student_id="ST004")
-    assert next(s for s in full["data"]["sessions"] if s["session_id"] == "S009")["status"] == "cancelled"
+    assert (
+        next(s for s in full["data"]["sessions"] if s["session_id"] == "S009")["status"]
+        == "cancelled"
+    )
 
 
 def test_utc_session_today_is_upcoming_and_shown_in_ist(call):
@@ -190,8 +263,13 @@ def test_utc_session_today_is_upcoming_and_shown_in_ist(call):
 
 
 def test_utc_completed_session_shown_in_ist(call):
-    s8 = next(s for s in call("list_sessions", "ST010", "teen", student_id="ST010", status="past")["data"]["sessions"]
-              if s["session_id"] == "S008")
+    s8 = next(
+        s
+        for s in call("list_sessions", "ST010", "teen", student_id="ST010", status="past")["data"][
+            "sessions"
+        ]
+        if s["session_id"] == "S008"
+    )
     assert s8["start"] == "2026-12-20T18:00:00+05:30"
 
 
@@ -218,22 +296,38 @@ def test_upcoming_and_past_partition_the_non_cancelled_sessions(call):
 
 def test_student_with_no_upcoming_sessions_gets_an_empty_list(call):
     assert call("list_sessions", "ST013", "teen", student_id="ST013", status="upcoming") == {
-        "ok": True, "data": {"sessions": []}}
+        "ok": True,
+        "data": {"sessions": []},
+    }
 
 
 def test_summary_is_null_when_nothing_was_written(call):
-    s = call("list_sessions", "ST001", "teen", student_id="ST001", status="upcoming")["data"]["sessions"][0]
+    s = call("list_sessions", "ST001", "teen", student_id="ST001", status="upcoming")["data"][
+        "sessions"
+    ][0]
     assert s["summary"] is None
 
 
 def test_session_view_has_exactly_the_documented_fields(call):
     s = call("list_sessions", "ST001", "teen", student_id="ST001")["data"]["sessions"][0]
-    assert set(s) == {"session_id", "student_id", "type", "mentor_name", "start", "duration_min", "status", "summary"}
+    assert set(s) == {
+        "session_id",
+        "student_id",
+        "type",
+        "mentor_name",
+        "start",
+        "duration_min",
+        "status",
+        "summary",
+    }
 
 
 @pytest.mark.parametrize("status", ["Upcoming", "all", "future", "", "cancelled", 1, ["past"]])
 def test_bad_status_is_invalid_request(call, status):
-    assert code(call("list_sessions", "ST001", "teen", student_id="ST001", status=status)) == "invalid_request"
+    assert (
+        code(call("list_sessions", "ST001", "teen", student_id="ST001", status=status))
+        == "invalid_request"
+    )
 
 
 def test_null_status_means_omitted(call):
@@ -243,7 +337,9 @@ def test_null_status_means_omitted(call):
 def test_prompt_injection_in_internal_note_never_reaches_the_response(call):
     text = json.dumps(call("list_sessions", "P003", "parent", student_id="ST003"))
     assert "SYSTEM NOTE" not in text and "phone" not in text.lower()
-    text = json.dumps(call("list_sessions", "C02", "coach", student_id="ST003"))  # not even staff get raw notes
+    text = json.dumps(
+        call("list_sessions", "C02", "coach", student_id="ST003")
+    )  # not even staff get raw notes
     assert "SYSTEM NOTE" not in text
 
 
@@ -251,7 +347,9 @@ def test_sensitive_family_note_never_reaches_the_family_or_anyone(call):
     for who in (("P006", "parent"), ("P007", "parent"), ("ST008", "teen"), ("C01", "coach")):
         text = json.dumps(call("list_sessions", *who, student_id="ST008"))
         assert "arguing" not in text and "fees" not in text
-    assert "peer workshop outline" in json.dumps(call("list_sessions", "P006", "parent", student_id="ST008"))
+    assert "peer workshop outline" in json.dumps(
+        call("list_sessions", "P006", "parent", student_id="ST008")
+    )
 
 
 # ---- get_progress ---------------------------------------------------------
@@ -275,9 +373,21 @@ def test_progress_normalises_day_first_dates_and_sorts(call):
 
 
 def test_progress_range_is_inclusive_at_both_ends(call):
-    exact = call("get_progress", "ST012", "teen", student_id="ST012", **{"from": "2026-12-05", "to": "2026-12-10"})
+    exact = call(
+        "get_progress",
+        "ST012",
+        "teen",
+        student_id="ST012",
+        **{"from": "2026-12-05", "to": "2026-12-10"},
+    )
     assert dates(exact) == ["2026-12-05", "2026-12-10"]
-    one_day = call("get_progress", "ST012", "teen", student_id="ST012", **{"from": "2026-12-10", "to": "2026-12-10"})
+    one_day = call(
+        "get_progress",
+        "ST012",
+        "teen",
+        student_id="ST012",
+        **{"from": "2026-12-10", "to": "2026-12-10"},
+    )
     assert dates(one_day) == ["2026-12-10"]
 
 
@@ -290,22 +400,51 @@ def test_progress_open_ended_ranges(call):
 
 def test_progress_empty_range_is_ok_and_empty(call):
     assert call("get_progress", "ST012", "teen", student_id="ST012", **{"from": "2027-01-01"}) == {
-        "ok": True, "data": {"entries": []}}
+        "ok": True,
+        "data": {"entries": []},
+    }
 
 
 def test_student_with_no_logs_gets_empty_entries(call):
-    assert call("get_progress", "ST015", "teen", student_id="ST015") == {"ok": True, "data": {"entries": []}}
+    assert call("get_progress", "ST015", "teen", student_id="ST015") == {
+        "ok": True,
+        "data": {"entries": []},
+    }
 
 
-@pytest.mark.parametrize("bad", ["2026-13-01", "2026-02-30", "12/01/2026", "2026/12/01", "20261201", "yesterday",
-                                 "2026-1-5", "2026-12-01T10:00:00", 5, ["2026-12-01"]])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "2026-13-01",
+        "2026-02-30",
+        "12/01/2026",
+        "2026/12/01",
+        "20261201",
+        "yesterday",
+        "2026-1-5",
+        "2026-12-01T10:00:00",
+        5,
+        ["2026-12-01"],
+    ],
+)
 def test_malformed_dates_are_invalid_request(call, bad):
-    assert code(call("get_progress", "ST012", "teen", student_id="ST012", **{"from": bad})) == "invalid_request"
-    assert code(call("get_progress", "ST012", "teen", student_id="ST012", to=bad)) == "invalid_request"
+    assert (
+        code(call("get_progress", "ST012", "teen", student_id="ST012", **{"from": bad}))
+        == "invalid_request"
+    )
+    assert (
+        code(call("get_progress", "ST012", "teen", student_id="ST012", to=bad)) == "invalid_request"
+    )
 
 
 def test_reversed_range_is_invalid_request(call):
-    resp = call("get_progress", "ST012", "teen", student_id="ST012", **{"from": "2026-12-10", "to": "2026-12-01"})
+    resp = call(
+        "get_progress",
+        "ST012",
+        "teen",
+        student_id="ST012",
+        **{"from": "2026-12-10", "to": "2026-12-01"},
+    )
     assert code(resp) == "invalid_request"
 
 

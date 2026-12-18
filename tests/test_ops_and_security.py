@@ -1,5 +1,9 @@
 """Tests for observability, security hardening, rate limiting, durability, and DI."""
+
 import os
+import subprocess
+import sys
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -159,9 +163,12 @@ def test_http_caller_and_ip_rate_limits_and_exemptions(tmp_path: Path):
         assert "Rate limit exceeded" in blocked["error"]["message"]
 
         # Spoofing fresh caller_ids still hits the IP ceiling (limit=4, 3 requests already used)
-        assert client.post(
-            "/tools/list_students", json={"caller_id": "spoof_1", "role": "parent", "args": {}}
-        ).status_code == 200
+        assert (
+            client.post(
+                "/tools/list_students", json={"caller_id": "spoof_1", "role": "parent", "args": {}}
+            ).status_code
+            == 200
+        )
         ip_blocked = client.post(
             "/tools/list_students", json={"caller_id": "spoof_2", "role": "parent", "args": {}}
         ).json()
@@ -206,9 +213,11 @@ def test_reset_clears_rate_limits_and_supports_optional_token(
 
 def test_streaming_body_limit_enforced_before_json_parse_on_tools_and_reset(tmp_path: Path):
     _, app = _make_isolated_app(tmp_path)
-    huge_payload = b'{"caller_id": "P001", "role": "parent", "args": {"pad": "' + (
-        b"x" * (config.MAX_BODY_BYTES + 256)
-    ) + b'"}}'
+    huge_payload = (
+        b'{"caller_id": "P001", "role": "parent", "args": {"pad": "'
+        + (b"x" * (config.MAX_BODY_BYTES + 256))
+        + b'"}}'
+    )
     with TestClient(app) as client:
         resp_tool = client.post(
             "/tools/list_students",
@@ -263,7 +272,11 @@ def test_audit_log_fsync_failure_rolls_back_and_preserves_state(
     first = call_tool(
         store,
         "escalate_to_coach",
-        {"caller_id": "P001", "role": "parent", "args": {"student_id": "ST001", "reason": "other", "summary": "First"}},
+        {
+            "caller_id": "P001",
+            "role": "parent",
+            "args": {"student_id": "ST001", "reason": "other", "summary": "First"},
+        },
     )
     assert first["ok"]
     baseline_bytes = log_path.read_bytes()
@@ -295,7 +308,11 @@ def test_audit_log_replay_restores_state_and_rejects_corruption(tmp_path: Path):
     assert call_tool(
         s1,
         "reschedule_session",
-        {"caller_id": "P014", "role": "parent", "args": {"session_id": "S005", "new_datetime": "2026-12-28T17:30:00+05:30"}},
+        {
+            "caller_id": "P014",
+            "role": "parent",
+            "args": {"session_id": "S005", "new_datetime": "2026-12-28T17:30:00+05:30"},
+        },
     )["ok"]
     assert call_tool(
         s1,
@@ -390,3 +407,135 @@ def test_winter_break_interval_catches_midnight_crossings(tmp_path: Path):
         },
     )
     assert not spill_resp["ok"] and spill_resp["error"]["code"] == "invalid_request"
+
+
+def test_audit_log_replay_preserves_idempotency_keys(tmp_path: Path):
+    """Replaying actions_log restores idempotency deduplication and conflict detection."""
+    log_path = tmp_path / "actions.jsonl"
+    s1 = Store(actions_log=log_path)
+
+    first = call_tool(
+        s1,
+        "reschedule_session",
+        {
+            "caller_id": "P014",
+            "role": "parent",
+            "args": {
+                "session_id": "S005",
+                "new_datetime": "2026-12-28T17:30:00+05:30",
+                "idempotency_key": "persist-idem-1",
+            },
+        },
+    )
+    assert first["ok"]
+
+    second_action = call_tool(
+        s1,
+        "escalate_to_coach",
+        {
+            "caller_id": "P001",
+            "role": "parent",
+            "args": {
+                "student_id": "ST001",
+                "reason": "other",
+                "summary": "Check progress notes",
+                "idempotency_key": "persist-esc-1",
+            },
+        },
+    )
+    assert second_action["ok"]
+    saved_lines = log_path.read_text(encoding="utf-8").strip().splitlines()
+    assert len(saved_lines) == 2
+
+    # Simulate process restart: new Store instance replays audit log
+    s2 = Store.__new__(Store)
+    s2.data_dir = config.DATA_DIR.resolve()
+    s2.actions_log = log_path.resolve()
+    s2.lock = threading.RLock()
+    assert s2.replay_actions_log() == 2
+
+    # Replay with identical key + args returns original cached result without appending
+    replayed_hit = call_tool(
+        s2,
+        "reschedule_session",
+        {
+            "caller_id": "P014",
+            "role": "parent",
+            "args": {
+                "session_id": "S005",
+                "new_datetime": "2026-12-28T17:30:00+05:30",
+                "idempotency_key": "persist-idem-1",
+            },
+        },
+    )
+    assert replayed_hit == first
+    assert len(log_path.read_text(encoding="utf-8").strip().splitlines()) == 2
+
+    # Replay with different args must reject
+    mismatch = call_tool(
+        s2,
+        "reschedule_session",
+        {
+            "caller_id": "P014",
+            "role": "parent",
+            "args": {
+                "session_id": "S005",
+                "new_datetime": "2026-12-29T17:30:00+05:30",
+                "idempotency_key": "persist-idem-1",
+            },
+        },
+    )
+    assert not mismatch["ok"] and mismatch["error"]["code"] == "invalid_request"
+
+    # Cross-caller probe with replayed escalation key must still be forbidden
+    probe = call_tool(
+        s2,
+        "escalate_to_coach",
+        {
+            "caller_id": "P009",
+            "role": "parent",
+            "args": {
+                "student_id": "ST001",
+                "reason": "other",
+                "summary": "Check progress notes",
+                "idempotency_key": "persist-esc-1",
+            },
+        },
+    )
+    assert not probe["ok"] and probe["error"]["code"] == "forbidden"
+
+
+def test_http_rejects_duplicate_json_keys(tmp_path: Path):
+    _, app = _make_isolated_app(tmp_path)
+    with TestClient(app) as client:
+        top_dup = client.post(
+            "/tools/list_students",
+            content=b'{"caller_id":"P001","caller_id":"P014","role":"parent","args":{}}',
+            headers={"Content-Type": "application/json"},
+        ).json()
+        assert not top_dup["ok"]
+        assert top_dup["error"]["code"] == "invalid_request"
+        assert "duplicate json keys" in top_dup["error"]["message"].lower()
+
+        nested_dup = client.post(
+            "/tools/get_roadmap",
+            content=b'{"caller_id":"P001","role":"parent","args":{"student_id":"ST001","student_id":"ST002"}}',
+            headers={"Content-Type": "application/json"},
+        ).json()
+        assert not nested_dup["ok"]
+        assert nested_dup["error"]["code"] == "invalid_request"
+
+
+def test_import_main_has_no_store_or_log_side_effects(tmp_path: Path):
+    """Importing app.main must not eagerly instantiate Store() or create actions_log.jsonl."""
+    log_path = tmp_path / "should_not_exist.jsonl"
+    env = {**os.environ, "ALCOVIA_ACTIONS_LOG": str(log_path)}
+    proc = subprocess.run(
+        [sys.executable, "-c", "import app.main; assert app.main.store is None"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not log_path.exists()

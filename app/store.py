@@ -1,5 +1,6 @@
 """In-memory dataset. All cleaning of the raw files happens here, once, at load time,
 so the tools never have to think about messy input."""
+
 import hashlib
 import json
 import os
@@ -17,23 +18,34 @@ from .timeutil import parse_aware, parse_date
 try:
     from .observability import record_idempotency_hit, reset_active_callers
 except ImportError:  # pragma: no cover
+
     def record_idempotency_hit(tool_name: str) -> None:
         return None
 
     def reset_active_callers() -> None:
         return None
 
+
 # Whitelist of allowed data files to prevent path traversal
-_ALLOWED_DATA_FILES = frozenset({
-    "meta.json", "students.json", "parents.json", "coaches.json",
-    "roadmaps.json", "sessions.json", "progress_logs.json", "faqs.json",
-})
+_ALLOWED_DATA_FILES = frozenset(
+    {
+        "meta.json",
+        "students.json",
+        "parents.json",
+        "coaches.json",
+        "roadmaps.json",
+        "sessions.json",
+        "progress_logs.json",
+        "faqs.json",
+    }
+)
 
 
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject JSON objects containing duplicate keys to prevent key-smuggling."""
     obj = dict(pairs)
     if len(obj) != len(pairs):
-        raise ValueError("Duplicate JSON key in audit log record.")
+        raise ValueError("Duplicate JSON key in JSON object.")
     return obj
 
 
@@ -155,23 +167,33 @@ class Store:
     def commit(
         self,
         action: str,
-        caller,
+        caller: Any,
         args: dict[str, Any],
         result: dict[str, Any],
-        apply,
+        apply: Any,
         idempotency_key: str | None = None,
         request_args: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """Write-ahead commit: append + fsync audit log first, then mutate in-memory state."""
         effective_args = args if request_args is None else request_args
+        digest: str | None = None
         if idempotency_key:
+            digest = _args_digest(effective_args)
             exists, prev_result = self.check_idempotency(
                 caller.caller_id, caller.role, action, idempotency_key, effective_args
             )
             if exists:
                 return prev_result
 
-        self.log_action(action, caller.caller_id, caller.role, args, result)
+        self.log_action(
+            action,
+            caller.caller_id,
+            caller.role,
+            args,
+            result,
+            idempotency_key=idempotency_key,
+            args_digest=digest,
+        )
         apply()
 
         if idempotency_key:
@@ -181,9 +203,16 @@ class Store:
         return None
 
     def log_action(
-        self, action: str, caller_id: str, role: str, args: dict[str, Any], result: dict[str, Any]
+        self,
+        action: str,
+        caller_id: str,
+        role: str,
+        args: dict[str, Any],
+        result: dict[str, Any],
+        idempotency_key: str | None = None,
+        args_digest: str | None = None,
     ) -> None:
-        record = {
+        record: dict[str, Any] = {
             "at": self.now.isoformat(),
             "action": action,
             "caller_id": caller_id,
@@ -191,6 +220,8 @@ class Store:
             "args": args,
             "result": result,
         }
+        if idempotency_key is not None and args_digest is not None:
+            record["idempotency"] = {"key": idempotency_key, "digest": args_digest}
         payload = (json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
         with self.actions_log.open("ab", buffering=0) as handle:
             offset = handle.tell()
@@ -214,41 +245,64 @@ class Store:
             if not raw:
                 return 0
             if not raw.endswith("\n"):
-                raise ValueError("Corrupt audit log: missing trailing newline (possible partial write).")
+                raise ValueError(
+                    "Corrupt audit log: missing trailing newline (possible partial write)."
+                )
             replayed = 0
             for idx, line in enumerate(raw.splitlines(), 1):
                 if not line.strip():
                     continue
                 try:
-                    entry = json.loads(line, object_pairs_hook=_unique_object)
+                    entry = json.loads(line, object_pairs_hook=unique_json_object)
                     action = entry["action"]
                     if action == "reschedule_session":
                         sid = entry["args"]["session_id"]
                         new_start = parse_aware(entry["args"]["new_start"])
                         self.sessions[sid]["start"] = new_start
-                        self.reschedules.append({
-                            "session_id": sid,
-                            "student_id": self.sessions[sid]["student_id"],
-                            "month": (new_start.year, new_start.month),
-                        })
+                        self.reschedules.append(
+                            {
+                                "session_id": sid,
+                                "student_id": self.sessions[sid]["student_id"],
+                                "month": (new_start.year, new_start.month),
+                            }
+                        )
                     elif action == "escalate_to_coach":
                         task = entry["result"]["task"]
-                        self.tasks.append({
-                            **task,
-                            "summary": entry["args"]["summary"],
-                            "created_by": entry["caller_id"],
-                            "created_by_role": entry["role"],
-                        })
+                        self.tasks.append(
+                            {
+                                **task,
+                                "summary": entry["args"]["summary"],
+                                "created_by": entry["caller_id"],
+                                "created_by_role": entry["role"],
+                            }
+                        )
                     elif action == "log_feedback":
                         fb = entry["result"]["feedback"]
-                        self.feedback.append({
-                            **fb,
-                            "text": entry["args"]["text"],
-                            "created_by": entry["caller_id"],
-                            "created_by_role": entry["role"],
-                        })
+                        self.feedback.append(
+                            {
+                                **fb,
+                                "text": entry["args"]["text"],
+                                "created_by": entry["caller_id"],
+                                "created_by_role": entry["role"],
+                            }
+                        )
                     else:
                         raise ValueError(f"Unknown action {action!r}")
+                    idem = entry.get("idempotency")
+                    if idem is not None:
+                        if (
+                            not isinstance(idem, dict)
+                            or not isinstance(idem.get("key"), str)
+                            or not idem["key"]
+                            or not isinstance(idem.get("digest"), str)
+                        ):
+                            raise ValueError("Invalid idempotency metadata in audit log record")
+                        scoped = (entry["caller_id"], entry["role"], action, idem["key"])
+                        self.idempotency_keys[scoped] = {
+                            "action": action,
+                            "digest": idem["digest"],
+                            "result": entry["result"],
+                        }
                 except Exception as exc:
                     raise ValueError(f"Invalid audit log entry at line {idx}: {exc}") from exc
                 replayed += 1

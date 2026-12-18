@@ -21,10 +21,10 @@ def call(store):
 
 
 @pytest.fixture
-def client(store, monkeypatch):
+def client(store):
     from fastapi.testclient import TestClient
 
     from app import main
 
-    monkeypatch.setattr(main, "store", store)
-    return TestClient(main.app, raise_server_exceptions=False)  # see what a real caller sees: a 500, not a traceback
+    with TestClient(main.create_app(store_instance=store), raise_server_exceptions=False) as c:
+        yield c

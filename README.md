@@ -26,15 +26,16 @@ python -m app                 # Starts FastAPI/Uvicorn on http://0.0.0.0:8000
 
 - **Strict Access & Privacy (`app/access.py`, `app/store.py`):** Fail-closed role/ownership resolution (`teen`, `parent`, `coach`), multi-parent/multi-child disambiguation (`needs_clarification`), field allowlisting omitting `phone`, `email`, and `internal_note` (neutralizing `S010` prompt injection & `S012` private note), and coach-only visibility for `internal` FAQs.
 - **Scheduling Policy (`app/policy.py`):** Enforces bidirectional 12-hour notice, IST interval overlap against winter break (`Dec 30 – Jan 3` inclusive), `<= 3` distinct rescheduled sessions per student per target calendar month, half-open `[start, end)` student + mentor overlap detection, and active-student checks. Session `S068` (`2027-01-03`) stays `scheduled` with a non-destructive read `warnings` note so `ST015` can reschedule it out of break.
-- **Scoped Idempotency & Audit Durability (`app/store.py`, `app/tools/actions.py`):** Mutation idempotency keys are scoped to `(caller_id, role, tool_name, key)` + canonical argument SHA-256 digest and checked **after** `require_student`/`require_session`. `actions_log.jsonl` uses write-ahead `append + os.fsync()` with `truncate(offset)` rollback and deterministic `replay_actions_log()`.
-- **HTTP Hardening & DI (`app/main.py`, `app/config.py`):** `create_app()` dependency-injection factory, single-pass streaming 1MB body limit before JSON parsing, dual bounded LRU IP/caller `RateLimiter`, `X-Request-ID` tracing, and pre-`resolve()` `..`/NUL-byte path traversal guards.
+- **Scoped Idempotency & Audit Durability (`app/store.py`, `app/tools/actions.py`):** Mutation idempotency keys are scoped to `(caller_id, role, tool_name, key)` + canonical argument SHA-256 digest, checked **after** `require_student`/`require_session`, persisted in `actions_log.jsonl` via write-ahead `append + os.fsync()` + `truncate(offset)` rollback, and restored on `replay_actions_log()`.
+- **HTTP Hardening & DI (`app/main.py`, `app/config.py`):** `create_app()` dependency-injection factory with lazy `Store()` initialization (zero import-time disk/log side effects), streaming 1MB body limit before JSON parsing, incoming duplicate-JSON-key rejection, dual bounded LRU IP/caller `RateLimiter`, `X-Request-ID` tracing, and pre-`resolve()` path traversal guards.
 
 ## Verification
 
 ```bash
-pytest -q        # 414 passed (includes Hypothesis property tests & adversarial/security suites)
-ruff check .     # 0 lint errors
-mypy app/        # 0 type errors across 17 source files
+pytest -q                # 417 passed (Hypothesis invariants, adversarial/security, E2E replay)
+ruff check .             # 0 lint errors
+ruff format --check .    # 31 files formatted cleanly
+mypy app/                # 0 strict MyPy errors across 17 source files
 ```
 
 Full architecture diagrams, ADRs, security matrix, Docker/Kubernetes setup, and CI details:

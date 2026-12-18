@@ -1,18 +1,19 @@
 """FastAPI entrypoint, streaming body limiter, rate limiting, and DI app factory."""
+
 import hmac
 import json
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from . import config
-from .store import Store
+from .store import Store, unique_json_object
 from .tools import call_tool, describe_tools
 
 try:
@@ -21,6 +22,7 @@ try:
         create_health_router,
         setup_logging,
     )
+
     OBSERVABILITY_AVAILABLE = True
     logger = setup_logging(config.LOG_LEVEL)
 except ImportError:  # pragma: no cover
@@ -70,7 +72,7 @@ class RateLimiter:
 async def _read_body_limited(request: Request, max_bytes: int = MAX_BODY_BYTES) -> bytes | None:
     """Read request body up to max_bytes while streaming; return None if exceeded."""
     cached = getattr(request.state, "raw_body", None)
-    if cached is not None:
+    if isinstance(cached, bytes):
         return cached
 
     content_length = request.headers.get("content-length")
@@ -99,7 +101,7 @@ def _extract_caller_rate_key(client_ip: str, raw_body: bytes | None) -> str | No
     if not raw_body:
         return None
     try:
-        parsed = json.loads(raw_body)
+        parsed = json.loads(raw_body, object_pairs_hook=unique_json_object)
     except (ValueError, RecursionError):
         return None
     if not isinstance(parsed, dict):
@@ -112,7 +114,8 @@ def _extract_caller_rate_key(client_ip: str, raw_body: bytes | None) -> str | No
     return None
 
 
-store = Store()
+store: Store | None = None
+_store_init_lock = threading.Lock()
 rate_limiter = RateLimiter(requests_per_minute=config.RATE_LIMIT_PER_MINUTE)
 
 
@@ -122,16 +125,28 @@ def create_app(
     ip_rate_limit: int = config.IP_RATE_LIMIT_PER_MINUTE,
 ) -> FastAPI:
     """Build a FastAPI application with clean DI support and zero import-time side effects."""
-    caller_limiter = rate_limiter if store_instance is None and caller_rate_limit == config.RATE_LIMIT_PER_MINUTE else RateLimiter(caller_rate_limit)
+    caller_limiter = (
+        rate_limiter
+        if store_instance is None and caller_rate_limit == config.RATE_LIMIT_PER_MINUTE
+        else RateLimiter(caller_rate_limit)
+    )
     ip_limiter = RateLimiter(ip_rate_limit)
 
     def get_store() -> Store:
-        # Respect monkeypatch.setattr(main, "store", ...) in unit tests when no explicit store is injected.
-        return store if store_instance is None else store_instance
+        # Lazy initialization prevents truncating actions_log.jsonl when importing app.main.
+        global store
+        if store_instance is not None:
+            return store_instance
+        if store is None:
+            with _store_init_lock:
+                if store is None:
+                    store = Store()
+        return store
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         logger.info("Application starting up")
+        get_store()
         yield
         logger.info("Application shutting down")
 
@@ -151,7 +166,9 @@ def create_app(
     application.state.ip_limiter = ip_limiter
 
     @application.middleware("http")
-    async def body_limit_and_rate_limit_middleware(request: Request, call_next):
+    async def body_limit_and_rate_limit_middleware(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
         path = request.url.path
         if path in _RATE_LIMIT_EXEMPT_PATHS:
             return await call_next(request)
@@ -214,7 +231,13 @@ def create_app(
             supplied = request.headers.get("X-Reset-Token", "")
             if not hmac.compare_digest(supplied, config.RESET_TOKEN):
                 return JSONResponse(
-                    {"ok": False, "error": {"code": "forbidden", "message": "Invalid or missing X-Reset-Token."}},
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": "forbidden",
+                            "message": "Invalid or missing X-Reset-Token.",
+                        },
+                    },
                     status_code=200,
                 )
         raw = await _read_body_limited(request)
@@ -246,7 +269,11 @@ def create_app(
                             "required": ["caller_id", "role"],
                             "properties": {
                                 "caller_id": {"type": "string", "example": "P001"},
-                                "role": {"type": "string", "enum": ["teen", "parent", "coach"], "example": "parent"},
+                                "role": {
+                                    "type": "string",
+                                    "enum": ["teen", "parent", "coach"],
+                                    "example": "parent",
+                                },
                                 "args": {"type": "object", "default": {}, "example": {}},
                             },
                         }
@@ -264,8 +291,21 @@ def create_app(
             }
             return JSONResponse({"ok": False, "error": error}, status_code=200)
         try:
-            body = json.loads(raw or b"null")
-        except (ValueError, RecursionError):
+            body = json.loads(raw or b"null", object_pairs_hook=unique_json_object)
+        except ValueError as exc:
+            if "Duplicate JSON key" in str(exc):
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": {
+                            "code": "invalid_request",
+                            "message": "Request body contains duplicate JSON keys.",
+                        },
+                    },
+                    status_code=200,
+                )
+            body = None
+        except RecursionError:
             body = None
 
         result = call_tool(get_store(), name, body)

@@ -1,4 +1,5 @@
 """Phase 0: the messy raw data is cleaned once, at load."""
+
 from datetime import date
 
 from app.timeutil import iso
@@ -6,6 +7,7 @@ from app.timeutil import iso
 
 def test_duplicate_session_row_is_collapsed(store):
     import json
+
     raw = json.load(open(store.data_dir / "sessions.json", encoding="utf-8"))
     assert sum(s["session_id"] == "S057" for s in raw) == 2
     assert len(store.sessions) == len(raw) - 1
