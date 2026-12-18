@@ -6,7 +6,7 @@ from ..access import resolve_caller
 from ..errors import ToolError, invalid, not_found
 from ..schema import validate
 
-TOOLS = {}  # name -> {"name", "description", "input_schema", "handler"}
+TOOLS: dict[str, dict] = {}  # name -> {"name", "description", "input_schema", "handler"}
 
 
 def tool(name, description, properties, required=()):

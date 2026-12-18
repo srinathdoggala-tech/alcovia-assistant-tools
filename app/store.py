@@ -107,7 +107,7 @@ def _clean_progress(raw: list) -> list:
 def _current_faqs(raw: list) -> list:
     """Some questions appear twice with different answers (reschedule and refund policy).
     Only the most recently updated version is current; the older one is stale."""
-    latest = {}
+    latest: dict[str, dict] = {}
     for f in raw:
         key = " ".join(f["question"].lower().split())
         if key not in latest or f["updated_at"] > latest[key]["updated_at"]:
