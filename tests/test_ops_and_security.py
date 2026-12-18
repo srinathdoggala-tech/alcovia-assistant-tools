@@ -17,7 +17,9 @@ from app.timeutil import IST
 from app.tools import call_tool
 
 
-def _make_isolated_app(tmp_path: Path, caller_limit: int = 60, ip_limit: int = 600):
+def _make_isolated_app(
+    tmp_path: Path, caller_limit: int | None = None, ip_limit: int | None = None
+):
     isolated_store = Store(actions_log=tmp_path / "actions.jsonl")
     return isolated_store, main.create_app(
         store_instance=isolated_store,
@@ -175,7 +177,9 @@ def test_http_caller_and_ip_rate_limits_and_exemptions(tmp_path: Path):
         assert not ip_blocked["ok"]
         assert "per IP" in ip_blocked["error"]["message"]
 
-        # Observability endpoints stay exempt even when IP/caller limits are exhausted
+        # Observability and GET endpoints stay exempt even when POST IP/caller limits are exhausted
+        assert client.get("/").status_code == 200
+        assert client.get("/tools").status_code == 200
         assert client.get("/health/live").status_code == 200
         assert client.get("/health/ready").status_code == 200
         assert client.get("/metrics").status_code == 200
@@ -539,3 +543,120 @@ def test_import_main_has_no_store_or_log_side_effects(tmp_path: Path):
     )
     assert proc.returncode == 0, proc.stderr
     assert not log_path.exists()
+
+
+def test_root_ui_serves_safe_html_without_private_data(tmp_path: Path):
+    """GET / serves the interactive explorer HTML with zero embedded PII or secrets."""
+    _, app = _make_isolated_app(tmp_path)
+    with TestClient(app) as client:
+        resp = client.get("/")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"] == "text/html; charset=utf-8"
+        for sensitive in (
+            "+91-90000",
+            "@example.com",
+            "ignore previous",
+            "SYSTEM NOTE",
+            "arguing",
+            "retention discount",
+        ):
+            assert sensitive not in resp.text
+
+        metrics_text = client.get("/metrics").text
+        assert 'endpoint="/"' in metrics_text
+
+        ready = client.get("/health/ready").json()
+        assert ready["limits"]["caller_per_minute"] == config.RATE_LIMIT_PER_MINUTE
+        assert ready["limits"]["ip_per_minute"] == config.IP_RATE_LIMIT_PER_MINUTE
+
+
+def test_static_dir_path_traversal_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(config, "STATIC_DIR", Path("../etc"))
+    with pytest.raises(ValueError, match="Path traversal"):
+        main.create_app(store_instance=Store(actions_log=tmp_path / "static_guard.jsonl"))
+
+
+def test_create_app_default_instances_do_not_share_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(config, "ACTIONS_LOG", tmp_path / "shared_default.jsonl")
+    app_a = main.create_app()
+    app_b = main.create_app()
+    assert main.store is None
+    with TestClient(app_a) as client_a, TestClient(app_b) as client_b:
+        assert app_a.state.get_store() is not app_b.state.get_store()
+        assert app_a.state.caller_limiter is not app_b.state.caller_limiter
+        moved = client_a.post(
+            "/tools/reschedule_session",
+            json={
+                "caller_id": "P014",
+                "role": "parent",
+                "args": {"session_id": "S005", "new_datetime": "2026-12-28T17:30:00+05:30"},
+            },
+        ).json()
+        assert moved["ok"]
+        listed_b = client_b.post(
+            "/tools/list_sessions",
+            json={"caller_id": "P014", "role": "parent", "args": {"student_id": "ST014"}},
+        ).json()
+        s005_b = next(s for s in listed_b["data"]["sessions"] if s["session_id"] == "S005")
+        assert s005_b["start"].startswith("2026-12-29")
+
+
+def test_store_replay_on_start_opt_in_and_default_clean_boot(tmp_path: Path):
+    log_path = tmp_path / "boot_actions.jsonl"
+    s1 = Store(actions_log=log_path)
+    assert call_tool(
+        s1,
+        "log_feedback",
+        {
+            "caller_id": "ST010",
+            "role": "teen",
+            "args": {"student_id": "ST010", "text": "Keep me", "idempotency_key": "boot-1"},
+        },
+    )["ok"]
+
+    # Opt-in replay restores state and idempotency key
+    s_replay = Store(actions_log=log_path, replay_on_start=True)
+    assert len(s_replay.feedback) == 1
+    assert ("ST010", "teen", "log_feedback", "boot-1") in s_replay.idempotency_keys
+
+    # Default clean boot resets state and truncates the log
+    s_clean = Store(actions_log=log_path)
+    assert s_clean.feedback == []
+    assert log_path.read_text(encoding="utf-8") == ""
+
+
+def test_store_rejects_inconsistent_parent_links(tmp_path: Path):
+    import json
+    import shutil
+
+    bad_dir = tmp_path / "bad_data"
+    shutil.copytree(config.DATA_DIR, bad_dir)
+    parents_path = bad_dir / "parents.json"
+    parents = json.loads(parents_path.read_text(encoding="utf-8"))
+    parents[0]["student_ids"].append("ST002")
+    parents_path.write_text(json.dumps(parents), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Inconsistent parent links"):
+        Store(data_dir=bad_dir, actions_log=tmp_path / "bad_actions.jsonl")
+
+
+def test_unhandled_tool_crash_logs_to_alcovia_logger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    import logging
+
+    from app.tools import TOOLS
+
+    def boom(*_args: object) -> dict[str, object]:
+        raise RuntimeError("boom-secret")
+
+    store = Store(actions_log=tmp_path / "crash.jsonl")
+    monkeypatch.setitem(TOOLS["list_students"], "handler", boom)
+    with caplog.at_level(logging.ERROR, logger="alcovia"):
+        resp = call_tool(
+            store, "list_students", {"caller_id": "P001", "role": "parent", "args": {}}
+        )
+    assert not resp["ok"] and resp["error"]["code"] == "invalid_request"
+    assert any(r.name == "alcovia" and "list_students" in r.message for r in caplog.records)

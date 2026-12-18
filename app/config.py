@@ -8,10 +8,16 @@ DATA_DIR = Path(os.environ.get("ALCOVIA_DATA_DIR", ROOT / "data"))
 ACTIONS_LOG = Path(os.environ.get("ALCOVIA_ACTIONS_LOG", ROOT / "actions_log.jsonl"))
 
 MAX_BODY_BYTES = int(os.environ.get("ALCOVIA_MAX_BODY_BYTES", 1_000_000))
-RATE_LIMIT_PER_MINUTE = int(os.environ.get("ALCOVIA_RATE_LIMIT_PER_MINUTE", 60))
-IP_RATE_LIMIT_PER_MINUTE = int(os.environ.get("ALCOVIA_IP_RATE_LIMIT_PER_MINUTE", 600))
+RATE_LIMIT_PER_MINUTE = int(os.environ.get("ALCOVIA_RATE_LIMIT_PER_MINUTE", 600))
+IP_RATE_LIMIT_PER_MINUTE = int(os.environ.get("ALCOVIA_IP_RATE_LIMIT_PER_MINUTE", 6000))
+REPLAY_ON_START = os.environ.get("ALCOVIA_REPLAY_ON_START", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
 RESET_TOKEN = os.environ.get("ALCOVIA_RESET_TOKEN", "")
+STATIC_DIR = Path(os.environ.get("ALCOVIA_STATIC_DIR", ROOT / "app" / "static"))
 
 
 def has_unsafe_path_input(raw_path: str | Path) -> bool:

@@ -163,6 +163,15 @@ def test_paused_student_is_still_listed_with_status(call):
 
 
 # ---- HTTP layer ----------------------------------------------------------
+def test_http_root_endpoint_serves_html(client):
+    r = client.get("/")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "text/html; charset=utf-8"
+    assert "<title>Alcovia Assistant" in r.text
+    assert 'id="canvas"' in r.text
+    assert 'id="inspector"' in r.text
+
+
 def test_http_roundtrip_and_envelope(client):
     r = client.post(
         "/tools/list_students", json={"caller_id": "P001", "role": "parent", "args": {}}

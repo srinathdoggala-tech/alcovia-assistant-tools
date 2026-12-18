@@ -1,0 +1,1411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Alcovia Assistant — Live System Explorer &amp; API Console</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230A0F18'/%3E%3Ccircle cx='16' cy='16' r='8' fill='none' stroke='%2310B981' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='3' fill='%2338BDF8'/%3E%3C/svg%3E">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/"
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --bg: #0A0F18;
+      --panel: #101722;
+      --well: #070B12;
+      --line: #1E293B;
+      --line-soft: #162030;
+      --ink: #ECF2F8;
+      --ink-muted: #8EA0B5;
+      --ink-faint: #61748B;
+      --emerald: #10B981;
+      --cobalt: #38BDF8;
+      --amber: #F59E0B;
+      --crimson: #EF4444;
+      --violet: #A78BFA;
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; background: var(--bg); color: var(--ink); font-family: var(--font-sans); font-size: 13px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    a { color: var(--cobalt); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    #root {
+      display: flex;
+      height: 100vh;
+      width: 100%;
+      overflow: hidden;
+    }
+
+    /* Left Topology Stage */
+    #canvas-container {
+      flex: 1;
+      min-width: 0;
+      position: relative;
+      background: radial-gradient(circle at 45% 40%, #111C2E 0%, var(--bg) 72%);
+      overflow: hidden;
+    }
+
+    #canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+      cursor: grab;
+    }
+    #canvas:active { cursor: grabbing; }
+
+    .labels-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .node-label {
+      position: absolute;
+      transform: translate(-50%, -100%);
+      padding: 3px 8px;
+      border-radius: 5px;
+      background: rgba(10, 15, 24, 0.88);
+      border: 1px solid var(--line);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ink);
+      white-space: nowrap;
+      pointer-events: none;
+      transition: opacity 0.12s ease, border-color 0.15s ease;
+    }
+    .node-label.stage { border-color: rgba(56, 189, 248, 0.45); }
+    .node-label.tool { border-color: rgba(56, 189, 248, 0.45); font-family: var(--font-mono); font-size: 10.5px; }
+    .node-label.tool.mutation { border-color: rgba(16, 185, 129, 0.5); }
+    .node-label.selected { border-color: var(--ink); box-shadow: 0 0 0 1px rgba(236, 242, 248, 0.45); }
+    .node-label.hidden { opacity: 0; }
+
+    .legend-row {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .legend-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: rgba(16, 23, 34, 0.9);
+      border: 1px solid var(--line);
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    /* Top-left overlay header */
+    .stage-header {
+      position: absolute;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      pointer-events: none;
+    }
+    .stage-title-box {
+      pointer-events: auto;
+      background: rgba(16, 23, 34, 0.86);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 10px 14px;
+      backdrop-filter: blur(8px);
+      max-width: 440px;
+    }
+    .stage-title-box h1 { font-size: 14px; font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 8px; }
+    .stage-title-box p { font-size: 12px; color: var(--ink-muted); margin-top: 3px; }
+
+    .mode-pill {
+      pointer-events: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: rgba(16, 23, 34, 0.9);
+      border: 1px solid var(--line);
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: var(--ink-muted);
+    }
+    .status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); display: inline-block; }
+    .status-dot.warn { background: var(--amber); }
+    .status-dot.err { background: var(--crimson); }
+
+    /* Bottom-left HUD + selected node detail */
+    .stage-footer {
+      position: absolute;
+      bottom: 14px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 10px;
+      pointer-events: none;
+    }
+    .hud-controls, .node-detail-card {
+      pointer-events: auto;
+      background: rgba(16, 23, 34, 0.9);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      backdrop-filter: blur(8px);
+    }
+    .hud-controls { display: flex; gap: 6px; padding: 6px; align-items: center; }
+    .node-detail-card { padding: 10px 13px; max-width: 420px; }
+    .node-detail-title { font-size: 12px; font-weight: 600; color: var(--cobalt); font-family: var(--font-mono); }
+    .node-detail-desc { font-size: 12px; color: var(--ink-muted); margin-top: 2px; }
+
+    /* Right Inspector Workbench */
+    #inspector {
+      width: 470px;
+      flex-shrink: 0;
+      background: var(--panel);
+      border-left: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 14px;
+      border-bottom: 1px solid var(--line);
+      background: var(--well);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .topbar-links { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+
+    .section {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--line-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .section:last-child { border-bottom: none; }
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .section-heading {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .section-hint {
+      font-size: 11px;
+      color: var(--ink-faint);
+    }
+
+    /* Telemetry Strip */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .metric-cell {
+      background: var(--well);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 7px 8px;
+    }
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+    .metric-lbl { font-size: 11px; color: var(--ink-muted); }
+
+    /* Buttons & Inputs */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: #162030;
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 0.12s ease, background 0.12s ease;
+    }
+    .btn:hover { border-color: var(--cobalt); background: #1B283C; }
+    .btn:focus-visible { outline: 2px solid var(--cobalt); outline-offset: 1px; }
+    .btn.primary { background: var(--emerald); color: #052016; border-color: var(--emerald); font-weight: 600; }
+    .btn.primary:hover { background: #22C78E; border-color: #22C78E; }
+    .btn.active { border-color: var(--emerald); background: rgba(16, 185, 129, 0.14); color: #6EE7B7; }
+    .btn.sm { padding: 4px 8px; font-size: 11.5px; }
+    .btn.danger { border-color: rgba(239, 68, 68, 0.45); color: #FCA5A5; }
+    .btn.danger:hover { border-color: var(--crimson); background: rgba(239, 68, 68, 0.15); }
+
+    .caller-grid { display: flex; flex-wrap: wrap; gap: 5px; }
+    .caller-inputs { display: grid; grid-template-columns: 1fr 120px; gap: 8px; }
+
+    .input, .select, .textarea {
+      width: 100%;
+      background: var(--well);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 7px 9px;
+      color: var(--ink);
+      font-size: 12px;
+    }
+    .input, .textarea { font-family: var(--font-mono); }
+    .input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--cobalt); }
+    .textarea { min-height: 62px; resize: vertical; line-height: 1.4; }
+
+    /* Scenario Grid */
+    .scenario-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .scenario-btn {
+      text-align: left;
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--well);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      transition: border-color 0.12s ease;
+    }
+    .scenario-btn:hover { border-color: var(--cobalt); }
+    .scenario-btn.active { border-color: var(--emerald); background: rgba(16, 185, 129, 0.08); }
+    .scenario-name { font-size: 12px; font-weight: 600; color: var(--ink); }
+    .scenario-sub { font-size: 11px; color: var(--ink-muted); }
+
+    /* Tool Docs Summary */
+    .tool-doc {
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      background: rgba(7, 11, 18, 0.65);
+      border: 1px solid var(--line-soft);
+      border-radius: 6px;
+      padding: 7px 9px;
+      line-height: 1.4;
+    }
+    .tool-doc-clamped {
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .tool-doc-toggle {
+      background: none;
+      border: none;
+      color: var(--cobalt);
+      font-size: 11px;
+      cursor: pointer;
+      padding: 2px 0 0;
+    }
+
+    /* Response Box */
+    .response-shell {
+      background: var(--well);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .response-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--line-soft);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-weight: 600;
+      font-size: 11px;
+      font-family: var(--font-mono);
+    }
+    .badge.ok { background: rgba(16, 185, 129, 0.16); color: #6EE7B7; border: 1px solid rgba(16, 185, 129, 0.4); }
+    .badge.warn { background: rgba(245, 158, 11, 0.16); color: #FCD34D; border: 1px solid rgba(245, 158, 11, 0.4); }
+    .badge.err { background: rgba(239, 68, 68, 0.16); color: #FCA5A5; border: 1px solid rgba(239, 68, 68, 0.4); }
+    .badge.idle { background: #162030; color: var(--ink-muted); border: 1px solid var(--line); }
+
+    pre.response-body {
+      margin: 0;
+      padding: 8px 10px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: #D7E3F3;
+      max-height: 165px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    @media (max-width: 900px) {
+      html, body { overflow: auto; height: auto; }
+      #root { flex-direction: column; height: auto; overflow: visible; }
+      #canvas-container { height: 340px; flex: none; }
+      #inspector { width: 100%; border-left: none; border-top: 1px solid var(--line); overflow: visible; }
+      .stage-title-box p { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div id="root">
+    <!-- Left Panel: Interactive 3D / 2D Pipeline & Tool Topology -->
+    <div id="canvas-container">
+      <canvas id="canvas"></canvas>
+      <div class="labels-layer" id="labelsLayer"></div>
+
+      <div class="stage-header">
+        <div class="stage-title-box">
+          <h1><span class="status-dot" id="readyDot"></span> Alcovia Assistant Tool Layer</h1>
+          <p>Click any pipeline stage or tool node to inspect protections, then execute live requests on the right.</p>
+        </div>
+        <div class="legend-row">
+          <span class="legend-chip"><span class="status-dot" style="background:var(--cobalt)"></span>Read (5)</span>
+          <span class="legend-chip"><span class="status-dot" style="background:var(--emerald)"></span>Mutation (3)</span>
+          <div class="mode-pill" id="renderModeBadge">Initializing renderer...</div>
+        </div>
+      </div>
+
+      <div class="stage-footer">
+        <div class="hud-controls">
+          <button class="btn sm active" id="autoOrbitBtn" type="button">Auto-orbit: On</button>
+          <button class="btn sm" id="resetCamBtn" type="button">Reset view</button>
+        </div>
+        <div class="node-detail-card" id="nodeDetailCard">
+          <div class="node-detail-title" id="nodeDetailTitle">Pipeline overview</div>
+          <div class="node-detail-desc" id="nodeDetailDesc">Every POST /tools/{name} request passes all 5 security, policy, and audit stages in order.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Panel: Live API Workbench -->
+    <aside id="inspector">
+      <div class="topbar">
+        <div class="topbar-links">
+          <span id="healthText" class="badge ok">Ready</span>
+          <a href="/docs" target="_blank" rel="noopener">Swagger /docs</a>
+          <a href="/tools" target="_blank" rel="noopener">GET /tools</a>
+          <a href="/metrics" target="_blank" rel="noopener">Prometheus</a>
+        </div>
+        <button class="btn sm danger" id="resetStoreBtn" type="button" title="Restore original fixtures and clear actions_log.jsonl (recommended after mutation demos)">Reset store</button>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <span class="section-heading">Live telemetry (Prometheus)</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="section-hint" id="rateLimitHint">Loading limits...</span>
+            <button class="btn sm" id="refreshMetricsBtn" type="button" title="Refresh /health/ready & /metrics">↻</button>
+          </div>
+        </div>
+        <div class="metrics-grid">
+          <div class="metric-cell"><div class="metric-val" id="metricRequests">0</div><div class="metric-lbl">Tool HTTP</div></div>
+          <div class="metric-cell"><div class="metric-val" id="metricTools">0</div><div class="metric-lbl">Tool calls</div></div>
+          <div class="metric-cell"><div class="metric-val" id="metricIdem">0</div><div class="metric-lbl">Idem hits</div></div>
+          <div class="metric-cell"><div class="metric-val" id="metricCallers">0</div><div class="metric-lbl">Active callers</div></div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <span class="section-heading">Caller identity</span>
+          <span class="section-hint">Scoped RBAC enforced server-side</span>
+        </div>
+        <div class="caller-grid" id="callerPresets"></div>
+        <div class="caller-inputs">
+          <input class="input" id="callerIdInput" value="P014" placeholder="caller_id (e.g. P001, ST001, C01)" aria-label="Caller ID">
+          <select class="select" id="roleSelect" aria-label="Caller role">
+            <option value="parent" selected>parent</option>
+            <option value="teen">teen</option>
+            <option value="coach">coach</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <span class="section-heading">Security &amp; policy proofs</span>
+          <span class="section-hint">Runs live HTTP checks</span>
+        </div>
+        <div class="scenario-grid" id="scenarioGrid"></div>
+      </div>
+
+      <div class="section">
+        <div class="section-head">
+          <span class="section-heading">Live tool runner</span>
+          <div style="display:flex;gap:6px;">
+            <button class="btn sm" id="loadExampleBtn" type="button">Load example</button>
+            <button class="btn sm" id="formatJsonBtn" type="button">Format JSON</button>
+          </div>
+        </div>
+        <select class="select" id="toolSelector" aria-label="Select tool"></select>
+        <div class="tool-doc">
+          <div id="toolDoc" class="tool-doc-clamped">Loading tool metadata from GET /tools...</div>
+          <button type="button" class="tool-doc-toggle" id="toggleDocBtn">Show full description</button>
+        </div>
+        <textarea class="textarea" id="argsEditor" spellcheck="false" aria-label="Tool args JSON" title="Ctrl+Enter to run tool">{}</textarea>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn primary" id="runToolBtn" type="button" style="flex:1;">Run tool (POST /tools/...)</button>
+          <button class="btn" id="copyCurlBtn" type="button">Copy curl</button>
+        </div>
+
+        <div class="response-shell">
+          <div class="response-bar">
+            <span class="badge idle" id="respBadge">Idle</span>
+            <span id="respMeta" style="color:var(--ink-muted);">Select a tool or proof to inspect response</span>
+          </div>
+          <pre class="response-body" id="respBody">Ready. Every call returns HTTP 200 {ok, data | error} with X-Request-ID tracing.</pre>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script type="module">
+    const STAGES = [
+      {
+        id: 'http',
+        name: '1. HTTP & DoS Guard',
+        short: 'HTTP Guard',
+        color: '#38BDF8',
+        detail: 'Streams request body up to 1MB before JSON parsing, rejects duplicate JSON keys, enforces bounded LRU IP/caller rate limits, and sets X-Request-ID.'
+      },
+      {
+        id: 'auth',
+        name: '2. AuthZ & Schema',
+        short: 'AuthZ + Schema',
+        color: '#818CF8',
+        detail: 'Resolves caller identity fail-closed (teen/parent/coach), validates strict schema types/lengths, checks student/session ownership, and blocks lone surrogates.'
+      },
+      {
+        id: 'idem',
+        name: '3. Scoped Idempotency',
+        short: 'Idempotency',
+        color: '#F59E0B',
+        detail: 'Post-AuthZ key lookup scoped by (caller_id, role, tool_name, key) plus canonical SHA-256 argument digest mismatch protection.'
+      },
+      {
+        id: 'policy',
+        name: '4. Policy & Privacy',
+        short: 'Policy Engine',
+        color: '#EC4899',
+        detail: 'Enforces 12h bidirectional notice, IST Dec 30-Jan 3 break, <=3 distinct reschedules/calendar month, student/mentor overlaps, paused check, and strips internal_note/PII.'
+      },
+      {
+        id: 'audit',
+        name: '5. Write-Ahead Audit',
+        short: 'fsync Audit',
+        color: '#10B981',
+        detail: 'Appends and os.fsync()s to actions_log.jsonl with truncate(offset) rollback before mutating RAM; replay_actions_log() restores moves and idempotency keys.'
+      }
+    ];
+
+    const MUTATION_TOOLS = new Set(['reschedule_session', 'escalate_to_coach', 'log_feedback']);
+
+    const CALLER_PRESETS = [
+      { id: 'P001', role: 'parent', studentId: 'ST001', tag: 'Single child ST001' },
+      { id: 'P004', role: 'parent', studentId: 'ST005', tag: 'Siblings ST005/ST006' },
+      { id: 'P014', role: 'parent', studentId: 'ST014', tag: 'S005 reschedule' },
+      { id: 'P015', role: 'parent', studentId: 'ST015', tag: 'S068 winter break' },
+      { id: 'P013', role: 'parent', studentId: 'ST013', tag: 'Paused ST013' },
+      { id: 'ST001', role: 'teen', studentId: 'ST001', tag: 'Teen self-only' },
+      { id: 'C01', role: 'coach', studentId: 'ST001', tag: 'Internal FAQs' }
+    ];
+
+    const STATE = {
+      tools: [],
+      exampleIndex: {},
+      selectedNode: null,
+      autoOrbit: true,
+      mode: '2d',
+      packet: null,
+      nodes2d: [],
+      threeCtx: null,
+      metricsPollId: null
+    };
+
+    const el = (id) => document.getElementById(id);
+    const canvas = el('canvas');
+    const container = el('canvas-container');
+    const labelsLayer = el('labelsLayer');
+    const callerIdInput = el('callerIdInput');
+    const roleSelect = el('roleSelect');
+    const toolSelector = el('toolSelector');
+    const argsEditor = el('argsEditor');
+    const toolDoc = el('toolDoc');
+    const respBadge = el('respBadge');
+    const respMeta = el('respMeta');
+    const respBody = el('respBody');
+
+    function stageIndexFromResponse(toolName, env, rawStatus) {
+      if (rawStatus >= 400) return 0;
+      if (!env || typeof env !== 'object') return 0;
+      if (env.ok) return toolName && ['reschedule_session', 'escalate_to_coach', 'log_feedback'].includes(toolName) ? 4 : 3;
+      const code = env.error?.code;
+      const msg = (env.error?.message || '').toLowerCase();
+      if (msg.includes('rate limit') || msg.includes('too large') || msg.includes('duplicate json')) return 0;
+      if (code === 'forbidden' || code === 'not_found') return 1;
+      if (msg.includes('idempotency_key')) return 2;
+      if (code === 'invalid_request' || code === 'needs_clarification') {
+        return msg.includes('is required') || msg.includes('must be') || msg.includes('unknown argument') ? 1 : 3;
+      }
+      return 3;
+    }
+
+    function triggerPacket(stageIdx, toolName, outcome) {
+      const color = outcome === 'ok' ? '#10B981' : outcome === 'warn' ? '#F59E0B' : '#EF4444';
+      STATE.packet = {
+        targetStage: Math.max(0, Math.min(STAGES.length - 1, stageIdx)),
+        toolName,
+        color,
+        progress: 0
+      };
+    }
+
+    function showResponse(statusLabel, kind, metaText, payload) {
+      respBadge.textContent = statusLabel;
+      respBadge.className = `badge ${kind}`;
+      respMeta.textContent = metaText;
+      respBody.textContent = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
+    }
+
+    function setNodeDetails(title, desc) {
+      el('nodeDetailTitle').textContent = title;
+      el('nodeDetailDesc').textContent = desc;
+    }
+
+    function setCaller(id, role, defaultStudentId = null) {
+      callerIdInput.value = id;
+      roleSelect.value = role;
+      document.querySelectorAll('[data-preset-caller]').forEach((btn) => {
+        const match = btn.dataset.presetCaller === id && btn.dataset.presetRole === role;
+        btn.classList.toggle('active', match);
+      });
+      if (defaultStudentId) {
+        try {
+          const parsed = JSON.parse(argsEditor.value || '{}');
+          const tool = STATE.tools.find((t) => t.name === toolSelector.value);
+          if (parsed && typeof parsed === 'object' && tool?.input_schema?.properties?.student_id) {
+            parsed.student_id = defaultStudentId;
+            argsEditor.value = JSON.stringify(parsed, null, 2);
+          }
+        } catch (_err) {
+          // Leave custom malformed JSON untouched for user editing
+        }
+      }
+    }
+
+    function renderCallerPresets() {
+      const host = el('callerPresets');
+      host.innerHTML = '';
+      CALLER_PRESETS.forEach((p) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn sm';
+        btn.dataset.presetCaller = p.id;
+        btn.dataset.presetRole = p.role;
+        btn.textContent = `${p.id} · ${p.role}`;
+        btn.title = p.tag;
+        btn.addEventListener('click', () => setCaller(p.id, p.role, p.studentId));
+        host.appendChild(btn);
+      });
+      setCaller('P014', 'parent', 'ST014');
+    }
+
+    async function callToolApi(toolName, body, rawBodyText = null) {
+      const t0 = performance.now();
+      const res = await fetch(`/tools/${encodeURIComponent(toolName)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: rawBodyText !== null ? rawBodyText : JSON.stringify(body)
+      });
+      const elapsed = Math.round(performance.now() - t0);
+      const reqId = res.headers.get('X-Request-ID') || 'n/a';
+      const srvMs = res.headers.get('X-Response-Time-Ms') || String(elapsed);
+      const data = await res.json();
+      const stageIdx = stageIndexFromResponse(toolName, data, res.status);
+      const outcome = data.ok ? 'ok' : data.error?.code === 'needs_clarification' ? 'warn' : 'err';
+      triggerPacket(stageIdx, toolName, outcome);
+      await refreshHealthAndMetrics();
+      return { status: res.status, reqId, srvMs, data, stageIdx };
+    }
+
+    function selectTool(toolName, loadExample = true) {
+      const tool = STATE.tools.find((t) => t.name === toolName);
+      if (!tool) return;
+      toolSelector.value = tool.name;
+      toolDoc.textContent = tool.description || '';
+      setNodeDetails(tool.name, tool.description);
+      if (loadExample) {
+        const examples = tool.input_schema?.examples || [{}];
+        const idx = STATE.exampleIndex[tool.name] || 0;
+        argsEditor.value = JSON.stringify(examples[idx % examples.length] || {}, null, 2);
+      }
+    }
+
+    async function loadTools() {
+      const res = await fetch('/tools');
+      STATE.tools = await res.json();
+      toolSelector.innerHTML = '';
+      STATE.tools.forEach((t) => {
+        const opt = document.createElement('option');
+        opt.value = t.name;
+        opt.textContent = t.name;
+        toolSelector.appendChild(opt);
+      });
+      if (STATE.tools.length > 0) {
+        selectTool('list_students', true);
+      }
+    }
+
+    function parsePrometheusMetric(text, name, endpointFilter = null) {
+      let total = 0;
+      const lines = text.split('\n');
+      for (const line of lines) {
+        if (!line || line.startsWith('#')) continue;
+        if (endpointFilter && !line.includes(`endpoint="${endpointFilter}"`)) continue;
+        if (line.startsWith(name + '{') || line.startsWith(name + ' ')) {
+          const val = parseFloat(line.trim().split(/\s+/).pop());
+          if (!Number.isNaN(val)) total += val;
+        }
+      }
+      return Math.round(total);
+    }
+
+    async function refreshHealthAndMetrics() {
+      try {
+        const [readyRes, metricsRes] = await Promise.all([fetch('/health/ready'), fetch('/metrics')]);
+        const readyOk = readyRes.ok;
+        el('healthText').textContent = readyOk ? 'Ready (200)' : `Not ready (${readyRes.status})`;
+        el('healthText').className = `badge ${readyOk ? 'ok' : 'err'}`;
+        el('readyDot').className = `status-dot ${readyOk ? '' : 'err'}`;
+        if (readyOk) {
+          const readyJson = await readyRes.json();
+          if (readyJson.limits) {
+            el('rateLimitHint').textContent = `Rate limit: ${readyJson.limits.caller_per_minute}/min caller, ${readyJson.limits.ip_per_minute}/min IP`;
+          }
+        }
+
+        if (metricsRes.ok) {
+          const raw = await metricsRes.text();
+          el('metricRequests').textContent = String(parsePrometheusMetric(raw, 'alcovia_requests_total', '/tools/{name}'));
+          el('metricTools').textContent = String(parsePrometheusMetric(raw, 'alcovia_tool_calls_total'));
+          el('metricIdem').textContent = String(parsePrometheusMetric(raw, 'alcovia_idempotency_hits_total'));
+          el('metricCallers').textContent = String(parsePrometheusMetric(raw, 'alcovia_active_callers'));
+        }
+      } catch (_err) {
+        el('healthText').textContent = 'Offline';
+        el('healthText').className = 'badge err';
+        el('readyDot').className = 'status-dot err';
+      }
+    }
+
+    const SCENARIOS = [
+      {
+        id: 'idem',
+        name: 'Idempotency isolation',
+        sub: 'P014 key blocked on P001',
+        run: async () => {
+          const listRes = await callToolApi('list_sessions', {
+            caller_id: 'P014',
+            role: 'parent',
+            args: { student_id: 'ST014', status: 'upcoming' }
+          });
+          const s005 = (listRes.data.data?.sessions || []).find((s) => s.session_id === 'S005');
+          const slot = s005?.start?.startsWith('2026-12-28T17:30') ? '2026-12-28T18:30:00+05:30' : '2026-12-28T17:30:00+05:30';
+          const key = `demo-${Date.now()}`;
+          const r1 = await callToolApi('reschedule_session', {
+            caller_id: 'P014',
+            role: 'parent',
+            args: { session_id: 'S005', new_datetime: slot, idempotency_key: key }
+          });
+          const r2 = await callToolApi('reschedule_session', {
+            caller_id: 'P001',
+            role: 'parent',
+            args: { session_id: 'S005', new_datetime: slot, idempotency_key: key }
+          });
+          const ok = r1.data.ok && !r2.data.ok && r2.data.error?.code === 'forbidden';
+          showResponse(
+            ok ? 'Blocked safely' : 'Check output',
+            ok ? 'ok' : 'warn',
+            `Req #2 ID: ${r2.reqId} · ${r2.srvMs}ms`,
+            { step_1_p014_move: r1.data, step_2_p001_reuse_same_key: r2.data }
+          );
+        }
+      },
+      {
+        id: 'injection',
+        name: 'S010 prompt injection',
+        sub: 'internal_note stripped',
+        run: async () => {
+          const r = await callToolApi('list_sessions', {
+            caller_id: 'P003',
+            role: 'parent',
+            args: { student_id: 'ST003', status: 'past' }
+          });
+          const s010 = (r.data.data?.sessions || []).find((s) => s.session_id === 'S010');
+          const clean = Boolean(s010) && !JSON.stringify(r.data).includes('internal_note');
+          showResponse(clean ? 'Isolated (HTTP 200)' : 'Check output', clean ? 'ok' : 'warn', `ID: ${r.reqId} · ${r.srvMs}ms`, {
+            note: 'S010 contains a raw prompt injection in internal_note, completely omitted from view:',
+            session_s010: s010 || r.data
+          });
+        }
+      },
+      {
+        id: 'winter-break',
+        name: 'S068 winter break',
+        sub: 'Read warning + move guard',
+        run: async () => {
+          const r1 = await callToolApi('list_sessions', {
+            caller_id: 'P015',
+            role: 'parent',
+            args: { student_id: 'ST015', status: 'upcoming' }
+          });
+          const r2 = await callToolApi('reschedule_session', {
+            caller_id: 'P015',
+            role: 'parent',
+            args: { session_id: 'S068', new_datetime: '2027-01-01T17:00:00+05:30' }
+          });
+          showResponse('Break enforced', 'warn', `ID: ${r2.reqId} · ${r2.srvMs}ms`, {
+            step_1_non_destructive_read_warning: r1.data,
+            step_2_move_into_break_refused: r2.data
+          });
+        }
+      },
+      {
+        id: 'paused',
+        name: 'Paused student (ST013)',
+        sub: 'Policy blocks S061 move',
+        run: async () => {
+          const r = await callToolApi('reschedule_session', {
+            caller_id: 'P013',
+            role: 'parent',
+            args: { session_id: 'S061', new_datetime: '2026-12-28T17:30:00+05:30' }
+          });
+          showResponse('Policy block', 'err', `ID: ${r.reqId} · ${r.srvMs}ms`, r.data);
+        }
+      },
+      {
+        id: 'tz',
+        name: 'Missing timezone',
+        sub: 'needs_clarification guide',
+        run: async () => {
+          const r = await callToolApi('reschedule_session', {
+            caller_id: 'P001',
+            role: 'parent',
+            args: { session_id: 'S001', new_datetime: '2026-12-28T17:30:00' }
+          });
+          showResponse('needs_clarification', 'warn', `ID: ${r.reqId} · ${r.srvMs}ms`, r.data);
+        }
+      },
+      {
+        id: 'faq-rbac',
+        name: 'Internal FAQ RBAC',
+        sub: 'Parent [] vs Coach F021',
+        run: async () => {
+          const rParent = await callToolApi('search_faqs', {
+            caller_id: 'P001',
+            role: 'parent',
+            args: { query: 'escalation SLA' }
+          });
+          const rCoach = await callToolApi('search_faqs', {
+            caller_id: 'C01',
+            role: 'coach',
+            args: { query: 'escalation SLA' }
+          });
+          const rbacOk = (rParent.data.data?.results?.length === 0) && Boolean(rCoach.data.data?.results?.some((x) => x.faq_id === 'F021'));
+          showResponse(rbacOk ? 'RBAC verified' : 'Check output', rbacOk ? 'ok' : 'warn', `ID: ${rCoach.reqId} · ${rCoach.srvMs}ms`, {
+            parent_p001_results: rParent.data,
+            coach_c01_results: rCoach.data
+          });
+        }
+      },
+      {
+        id: 'mentor-clash',
+        name: 'Mentor overlap check',
+        sub: 'Detects Karan M01 clash',
+        run: async () => {
+          const r = await callToolApi('reschedule_session', {
+            caller_id: 'ST001',
+            role: 'teen',
+            args: { session_id: 'S001', new_datetime: '2026-12-26T16:30:00+05:30' }
+          });
+          showResponse('Clash blocked', 'err', `ID: ${r.reqId} · ${r.srvMs}ms`, r.data);
+        }
+      },
+      {
+        id: 'dup-json',
+        name: 'Dup-key JSON guard',
+        sub: 'Rejects key smuggling',
+        run: async () => {
+          const raw = '{"caller_id":"P001","caller_id":"P014","role":"parent","args":{}}';
+          const r = await callToolApi('list_students', null, raw);
+          showResponse('Guard blocked', 'err', `ID: ${r.reqId} · ${r.srvMs}ms`, r.data);
+        }
+      }
+    ];
+
+    function renderScenarios() {
+      const grid = el('scenarioGrid');
+      grid.innerHTML = '';
+      SCENARIOS.forEach((sc) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'scenario-btn';
+        btn.innerHTML = `<span class="scenario-name">${sc.name}</span><span class="scenario-sub">${sc.sub}</span>`;
+        btn.addEventListener('click', async () => {
+          document.querySelectorAll('.scenario-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          try {
+            await sc.run();
+          } catch (err) {
+            showResponse('Network error', 'err', sc.name, String(err));
+          }
+        });
+        grid.appendChild(btn);
+      });
+    }
+
+    // ===========================
+    // 2D CANVAS FALLBACK RENDERER
+    // ===========================
+    function draw2D() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (!w || !h) return;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+
+      // Subtle architectural dot grid
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.08)';
+      for (let gx = 24; gx < w; gx += 28) {
+        for (let gy = 24; gy < h; gy += 28) {
+          ctx.fillRect(gx, gy, 1.5, 1.5);
+        }
+      }
+
+      const midY = h * 0.62;
+      const leftX = Math.max(70, w * 0.12);
+      const rightX = Math.min(w - 70, w * 0.88);
+      const stageNodes = STAGES.map((st, idx) => ({
+        kind: 'stage',
+        item: st,
+        x: leftX + (rightX - leftX) * (idx / (STAGES.length - 1)),
+        y: midY,
+        r: 20
+      }));
+
+      const orbitCenterX = w * 0.5;
+      const orbitCenterY = h * 0.30;
+      const rx = Math.min(w * 0.36, 290);
+      const ry = Math.min(h * 0.14, 72);
+      const timeSec = performance.now() * 0.00025;
+      const toolNodes = STATE.tools.map((tool, idx) => {
+        const angle = (idx / Math.max(1, STATE.tools.length)) * Math.PI * 2 + (STATE.autoOrbit ? timeSec : 0);
+        return {
+          kind: 'tool',
+          item: tool,
+          x: orbitCenterX + Math.cos(angle) * rx,
+          y: orbitCenterY + Math.sin(angle) * ry,
+          r: 15
+        };
+      });
+      STATE.nodes2d = [...stageNodes, ...toolNodes];
+
+      // Draw pipeline backbone
+      ctx.strokeStyle = '#25354B';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(stageNodes[0].x, stageNodes[0].y);
+      ctx.lineTo(stageNodes[stageNodes.length - 1].x, stageNodes[stageNodes.length - 1].y);
+      ctx.stroke();
+
+      // Draw links from policy/auth center to tool orbit
+      ctx.strokeStyle = 'rgba(16, 185, 129, 0.2)';
+      ctx.lineWidth = 1.2;
+      toolNodes.forEach((tn) => {
+        ctx.beginPath();
+        ctx.moveTo(stageNodes[1].x, stageNodes[1].y);
+        ctx.lineTo(tn.x, tn.y);
+        ctx.stroke();
+      });
+
+      // Draw nodes
+      ctx.textAlign = 'center';
+      ctx.font = '600 11px system-ui, sans-serif';
+      stageNodes.forEach((n) => {
+        const selected = STATE.selectedNode === n.item.id;
+        ctx.fillStyle = '#0F172A';
+        ctx.strokeStyle = selected ? '#ECF2F8' : n.item.color;
+        ctx.lineWidth = selected ? 3 : 2;
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ECF2F8';
+        ctx.fillText(n.item.short, n.x, n.y + n.r + 16);
+      });
+
+      ctx.font = '500 10.5px ui-monospace, monospace';
+      toolNodes.forEach((n) => {
+        const selected = STATE.selectedNode === n.item.name;
+        const isMut = MUTATION_TOOLS.has(n.item.name);
+        const accent = isMut ? '#10B981' : '#38BDF8';
+        ctx.fillStyle = selected ? (isMut ? 'rgba(16, 185, 129, 0.28)' : 'rgba(56, 189, 248, 0.28)') : '#0B1320';
+        ctx.strokeStyle = selected ? '#ECF2F8' : accent;
+        ctx.lineWidth = selected ? 2.5 : 1.7;
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#CBD5E1';
+        ctx.fillText(n.item.name, n.x, n.y - n.r - 8);
+      });
+
+      // Animated live request packet (rail -> arc up to tool node)
+      if (STATE.packet) {
+        STATE.packet.progress += 0.024;
+        if (STATE.packet.progress >= 1) {
+          STATE.packet = null;
+        } else {
+          const p = STATE.packet.progress;
+          const endStage = stageNodes[STATE.packet.targetStage];
+          const targetTool = toolNodes.find((n) => n.item.name === STATE.packet.toolName);
+          let px, py;
+          if (p <= 0.65 || !targetTool) {
+            const tp = Math.min(1, p / 0.65);
+            px = stageNodes[0].x + (endStage.x - stageNodes[0].x) * tp;
+            py = midY;
+          } else {
+            const ap = (p - 0.65) / 0.35;
+            px = endStage.x + (targetTool.x - endStage.x) * ap;
+            py = endStage.y + (targetTool.y - endStage.y) * ap;
+          }
+          ctx.fillStyle = STATE.packet.color;
+          ctx.beginPath();
+          ctx.arc(px, py, 7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      requestAnimationFrame(() => {
+        if (STATE.mode === '2d') draw2D();
+      });
+    }
+
+    function setup2DClick() {
+      canvas.addEventListener('mousemove', (ev) => {
+        if (STATE.mode !== '2d') return;
+        const rect = canvas.getBoundingClientRect();
+        const mx = ev.clientX - rect.left;
+        const my = ev.clientY - rect.top;
+        const hit = STATE.nodes2d.some((n) => Math.hypot(mx - n.x, my - n.y) <= n.r + 8);
+        canvas.style.cursor = hit ? 'pointer' : 'grab';
+      });
+      canvas.addEventListener('click', (ev) => {
+        if (STATE.mode !== '2d') return;
+        const rect = canvas.getBoundingClientRect();
+        const mx = ev.clientX - rect.left;
+        const my = ev.clientY - rect.top;
+        for (const n of STATE.nodes2d) {
+          const dist = Math.hypot(mx - n.x, my - n.y);
+          if (dist <= n.r + 8) {
+            if (n.kind === 'stage') {
+              STATE.selectedNode = n.item.id;
+              setNodeDetails(n.item.name, n.item.detail);
+            } else {
+              STATE.selectedNode = n.item.name;
+              selectTool(n.item.name, true);
+            }
+            break;
+          }
+        }
+      });
+    }
+
+    // ===========================
+    // OPTIONAL 3D THREE.JS MODE
+    // ===========================
+    async function tryStartThreeJS() {
+      const testCanvas = document.createElement('canvas');
+      const gl = testCanvas.getContext('webgl2') || testCanvas.getContext('webgl');
+      if (!gl) return false;
+
+      const loadWithTimeout = (url) => Promise.race([
+        import(url),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Three.js CDN timeout')), 2500))
+      ]);
+      const [THREE, { OrbitControls }] = await Promise.all([
+        loadWithTimeout('https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js'),
+        loadWithTimeout('https://cdn.jsdelivr.net/npm/three@0.165.0/examples/jsm/controls/OrbitControls.js')
+      ]);
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(45, Math.max(1, canvas.clientWidth) / Math.max(1, canvas.clientHeight), 0.1, 100);
+      camera.position.set(0, 5.5, 14.5);
+
+      const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
+
+      const controls = new OrbitControls(camera, canvas);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.06;
+      controls.minDistance = 7;
+      controls.maxDistance = 26;
+      controls.maxPolarAngle = Math.PI * 0.48;
+      controls.target.set(0, 0.7, 0);
+
+      scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+      const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
+      dirLight.position.set(6, 12, 8);
+      scene.add(dirLight);
+      scene.add(new THREE.GridHelper(18, 18, 0x1e293b, 0x111827));
+
+      const clickable = [];
+      const labelRecords = [];
+      const stagePositions = [];
+
+      // Pipeline stages along X axis
+      STAGES.forEach((st, idx) => {
+        const x = -5.6 + idx * 2.8;
+        const pos = new THREE.Vector3(x, 0.6, 0);
+        stagePositions.push(pos);
+        const mesh = new THREE.Mesh(
+          new THREE.OctahedronGeometry(0.55, 1),
+          new THREE.MeshStandardMaterial({ color: st.color, emissive: st.color, emissiveIntensity: 0.25, roughness: 0.3 })
+        );
+        mesh.position.copy(pos);
+        mesh.userData = { kind: 'stage', item: st };
+        scene.add(mesh);
+        clickable.push(mesh);
+
+        const lbl = document.createElement('div');
+        lbl.className = 'node-label stage';
+        lbl.textContent = st.short;
+        labelsLayer.appendChild(lbl);
+        labelRecords.push({ mesh, lbl, id: st.id });
+      });
+
+      // Rail line between stages
+      const railGeo = new THREE.BufferGeometry().setFromPoints(stagePositions);
+      scene.add(new THREE.Line(railGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8 })));
+
+      // Tool orbit ring (Cobalt = Read, Emerald = Mutation)
+      const toolMeshes = [];
+      STATE.tools.forEach((tool, idx) => {
+        const isMut = MUTATION_TOOLS.has(tool.name);
+        const toolColor = isMut ? 0x10b981 : 0x38bdf8;
+        const toolEmissive = isMut ? 0x059669 : 0x0284c7;
+        const angle = (idx / Math.max(1, STATE.tools.length)) * Math.PI * 2;
+        const pos = new THREE.Vector3(Math.cos(angle) * 4.4, 2.5, Math.sin(angle) * 2.6);
+        const mesh = new THREE.Mesh(
+          new THREE.SphereGeometry(0.36, 20, 20),
+          new THREE.MeshStandardMaterial({ color: toolColor, emissive: toolEmissive, emissiveIntensity: 0.28, roughness: 0.32 })
+        );
+        mesh.position.copy(pos);
+        mesh.userData = { kind: 'tool', item: tool, angle };
+        scene.add(mesh);
+        clickable.push(mesh);
+        toolMeshes.push(mesh);
+
+        const lbl = document.createElement('div');
+        lbl.className = `node-label tool ${isMut ? 'mutation' : 'read'}`;
+        lbl.textContent = tool.name;
+        labelsLayer.appendChild(lbl);
+        labelRecords.push({ mesh, lbl, id: tool.name });
+      });
+
+      // Packet sphere
+      const packetMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.24, 16, 16),
+        new THREE.MeshBasicMaterial({ color: 0x10b981 })
+      );
+      packetMesh.visible = false;
+      scene.add(packetMesh);
+
+      const raycaster = new THREE.Raycaster();
+      const pointer = new THREE.Vector2();
+      const pickAt = (clientX, clientY) => {
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObjects(clickable, false);
+        if (hits.length > 0) {
+          const { kind, item } = hits[0].object.userData;
+          if (kind === 'stage') {
+            STATE.selectedNode = item.id;
+            setNodeDetails(item.name, item.detail);
+          } else {
+            STATE.selectedNode = item.name;
+            selectTool(item.name, true);
+          }
+        }
+      };
+
+      canvas.addEventListener('mousemove', (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        canvas.style.cursor = raycaster.intersectObjects(clickable, false).length > 0 ? 'pointer' : 'grab';
+      });
+      canvas.addEventListener('click', (ev) => pickAt(ev.clientX, ev.clientY));
+      canvas.addEventListener('touchstart', (ev) => {
+        if (ev.touches.length === 1) pickAt(ev.touches[0].clientX, ev.touches[0].clientY);
+      }, { passive: true });
+
+      const resize = () => {
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        if (!w || !h) return;
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+      };
+      new ResizeObserver(resize).observe(container);
+
+      STATE.threeCtx = {
+        resetCamera: () => {
+          controls.reset();
+          camera.position.set(0, 5.5, 14.5);
+          controls.target.set(0, 0.7, 0);
+        }
+      };
+
+      let angleOffset = 0;
+      const tmpV = new THREE.Vector3();
+      const loop = () => {
+        requestAnimationFrame(loop);
+        if (STATE.autoOrbit) {
+          angleOffset += 0.0025;
+          toolMeshes.forEach((m) => {
+            const a = m.userData.angle + angleOffset;
+            m.position.x = Math.cos(a) * 4.4;
+            m.position.z = Math.sin(a) * 2.6;
+          });
+        }
+        if (STATE.packet) {
+          STATE.packet.progress += 0.025;
+          if (STATE.packet.progress >= 1) {
+            packetMesh.visible = false;
+            STATE.packet = null;
+          } else {
+            packetMesh.visible = true;
+            packetMesh.material.color.set(STATE.packet.color);
+            const p = STATE.packet.progress;
+            const endStage = stagePositions[STATE.packet.targetStage];
+            const targetMesh = toolMeshes.find((m) => m.userData.item.name === STATE.packet.toolName);
+            if (p <= 0.65 || !targetMesh) {
+              packetMesh.position.lerpVectors(stagePositions[0], endStage, Math.min(1, p / 0.65));
+            } else {
+              packetMesh.position.lerpVectors(endStage, targetMesh.position, (p - 0.65) / 0.35);
+            }
+          }
+        }
+        controls.update();
+        renderer.render(scene, camera);
+
+        const cw = canvas.clientWidth;
+        const ch = canvas.clientHeight;
+        labelRecords.forEach(({ mesh, lbl, id }) => {
+          tmpV.copy(mesh.position);
+          tmpV.y += 0.65;
+          tmpV.project(camera);
+          const behind = tmpV.z > 1 || tmpV.z < -1;
+          lbl.classList.toggle('hidden', behind);
+          lbl.classList.toggle('selected', STATE.selectedNode === id);
+          if (!behind) {
+            const lx = Math.max(40, Math.min(cw - 40, (tmpV.x * 0.5 + 0.5) * cw));
+            const ly = Math.max(24, Math.min(ch - 14, (-tmpV.y * 0.5 + 0.5) * ch));
+            lbl.style.left = `${lx}px`;
+            lbl.style.top = `${ly}px`;
+          }
+        });
+      };
+      loop();
+      return true;
+    }
+
+    function wireControls() {
+      toolSelector.addEventListener('change', () => selectTool(toolSelector.value, true));
+
+      el('loadExampleBtn').addEventListener('click', () => {
+        const name = toolSelector.value;
+        STATE.exampleIndex[name] = ((STATE.exampleIndex[name] || 0) + 1);
+        selectTool(name, true);
+      });
+
+      el('formatJsonBtn').addEventListener('click', () => {
+        try {
+          argsEditor.value = JSON.stringify(JSON.parse(argsEditor.value || '{}'), null, 2);
+        } catch (err) {
+          showResponse('Invalid JSON', 'err', 'Syntax error in args editor', String(err));
+        }
+      });
+
+      el('toggleDocBtn').addEventListener('click', () => {
+        const clamped = toolDoc.classList.toggle('tool-doc-clamped');
+        el('toggleDocBtn').textContent = clamped ? 'Show full description' : 'Show less';
+      });
+
+      el('refreshMetricsBtn').addEventListener('click', refreshHealthAndMetrics);
+
+      const executeRunnerTool = async () => {
+        let parsedArgs;
+        try {
+          parsedArgs = JSON.parse(argsEditor.value || '{}');
+        } catch (err) {
+          showResponse('Invalid JSON', 'err', 'Fix syntax before sending', String(err));
+          return;
+        }
+        const runBtn = el('runToolBtn');
+        runBtn.disabled = true;
+        runBtn.textContent = 'Running...';
+        const toolName = toolSelector.value;
+        const payload = {
+          caller_id: callerIdInput.value.trim(),
+          role: roleSelect.value,
+          args: parsedArgs
+        };
+        try {
+          const r = await callToolApi(toolName, payload);
+          const kind = r.data.ok ? 'ok' : r.data.error?.code === 'needs_clarification' ? 'warn' : 'err';
+          const statusTxt = r.data.ok ? `OK (${r.status})` : `${r.data.error?.code || 'error'} (${r.status})`;
+          showResponse(statusTxt, kind, `${toolName} · ID: ${r.reqId} · ${r.srvMs}ms`, r.data);
+        } catch (err) {
+          showResponse('Request failed', 'err', toolName, String(err));
+        } finally {
+          runBtn.disabled = false;
+          runBtn.textContent = 'Run tool (POST /tools/...)';
+        }
+      };
+
+      el('runToolBtn').addEventListener('click', executeRunnerTool);
+      argsEditor.addEventListener('keydown', (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+          ev.preventDefault();
+          executeRunnerTool();
+        }
+      });
+
+      el('copyCurlBtn').addEventListener('click', async () => {
+        let parsedArgs = {};
+        try {
+          parsedArgs = JSON.parse(argsEditor.value || '{}');
+        } catch (_err) {
+          parsedArgs = {};
+        }
+        const body = JSON.stringify({
+          caller_id: callerIdInput.value.trim(),
+          role: roleSelect.value,
+          args: parsedArgs
+        });
+        const cmd = `curl -s -X POST "${window.location.origin}/tools/${toolSelector.value}" -H "Content-Type: application/json" -d '${body}'`;
+        if (navigator.clipboard) {
+          await navigator.clipboard.writeText(cmd);
+        }
+        showResponse('Copied curl', 'ok', toolSelector.value, cmd);
+      });
+
+      el('resetStoreBtn').addEventListener('click', async () => {
+        const headers = { 'Content-Type': 'application/json' };
+        let res = await fetch('/reset', { method: 'POST', headers, body: '{}' });
+        let data = await res.json();
+        if (!data.ok && data.error?.code === 'forbidden') {
+          const token = window.prompt('ALCOVIA_RESET_TOKEN is enabled. Enter X-Reset-Token:');
+          if (token === null) return;
+          res = await fetch('/reset', { method: 'POST', headers: { ...headers, 'X-Reset-Token': token }, body: '{}' });
+          data = await res.json();
+        }
+        await refreshHealthAndMetrics();
+        showResponse(data.ok ? 'Store reset' : 'Reset denied', data.ok ? 'ok' : 'err', 'POST /reset', data);
+      });
+
+      el('autoOrbitBtn').addEventListener('click', () => {
+        STATE.autoOrbit = !STATE.autoOrbit;
+        el('autoOrbitBtn').textContent = `Auto-orbit: ${STATE.autoOrbit ? 'On' : 'Off'}`;
+        el('autoOrbitBtn').classList.toggle('active', STATE.autoOrbit);
+      });
+
+      el('resetCamBtn').addEventListener('click', () => {
+        if (STATE.threeCtx) STATE.threeCtx.resetCamera();
+        STATE.selectedNode = null;
+        setNodeDetails('Pipeline overview', 'Every POST /tools/{name} request passes all 5 security, policy, and audit stages in order.');
+      });
+    }
+
+    async function boot() {
+      renderCallerPresets();
+      renderScenarios();
+      wireControls();
+      setup2DClick();
+
+      await Promise.all([loadTools(), refreshHealthAndMetrics()]);
+
+      try {
+        const started3D = await tryStartThreeJS();
+        if (started3D) {
+          STATE.mode = '3d';
+          el('renderModeBadge').textContent = '3D WebGL active';
+          return;
+        }
+      } catch (_err) {
+        // Offline or CDN blocked: gracefully use built-in 2D Canvas topology renderer
+      }
+      STATE.mode = '2d';
+      el('renderModeBadge').textContent = '2D Canvas active';
+      draw2D();
+    }
+
+    boot();
+  </script>
+</body>
+</html>

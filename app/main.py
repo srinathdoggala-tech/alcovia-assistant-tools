@@ -7,10 +7,11 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 
 from . import config
 from .store import Store, unique_json_object
@@ -115,33 +116,32 @@ def _extract_caller_rate_key(client_ip: str, raw_body: bytes | None) -> str | No
 
 
 store: Store | None = None
-_store_init_lock = threading.Lock()
-rate_limiter = RateLimiter(requests_per_minute=config.RATE_LIMIT_PER_MINUTE)
 
 
 def create_app(
     store_instance: Store | None = None,
-    caller_rate_limit: int = config.RATE_LIMIT_PER_MINUTE,
-    ip_rate_limit: int = config.IP_RATE_LIMIT_PER_MINUTE,
+    caller_rate_limit: int | None = None,
+    ip_rate_limit: int | None = None,
+    replay_on_start: bool | None = None,
 ) -> FastAPI:
     """Build a FastAPI application with clean DI support and zero import-time side effects."""
-    caller_limiter = (
-        rate_limiter
-        if store_instance is None and caller_rate_limit == config.RATE_LIMIT_PER_MINUTE
-        else RateLimiter(caller_rate_limit)
-    )
-    ip_limiter = RateLimiter(ip_rate_limit)
+    caller_limit = config.RATE_LIMIT_PER_MINUTE if caller_rate_limit is None else caller_rate_limit
+    ip_limit = config.IP_RATE_LIMIT_PER_MINUTE if ip_rate_limit is None else ip_rate_limit
+    should_replay = config.REPLAY_ON_START if replay_on_start is None else replay_on_start
+
+    caller_limiter = RateLimiter(caller_limit)
+    ip_limiter = RateLimiter(ip_limit)
+    local_store: Store | None = store_instance
+    store_init_lock = threading.Lock()
 
     def get_store() -> Store:
-        # Lazy initialization prevents truncating actions_log.jsonl when importing app.main.
-        global store
-        if store_instance is not None:
-            return store_instance
-        if store is None:
-            with _store_init_lock:
-                if store is None:
-                    store = Store()
-        return store
+        # Per-app lazy initialization avoids import-time log truncation and cross-app shared state.
+        nonlocal local_store
+        if local_store is None:
+            with store_init_lock:
+                if local_store is None:
+                    local_store = Store(replay_on_start=should_replay)
+        return local_store
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -188,38 +188,69 @@ def create_app(
                     status_code=200,
                 )
 
-        client_ip = request.client.host if request.client else "unknown"
-        if not ip_limiter.is_allowed(f"ip:{client_ip}"):
-            return JSONResponse(
-                {
-                    "ok": False,
-                    "error": {
-                        "code": "invalid_request",
-                        "message": f"Rate limit exceeded. Maximum {ip_limiter.requests_per_minute} requests per minute per IP.",
-                    },
-                },
-                status_code=200,
-            )
-
-        if path.startswith("/tools/"):
-            caller_key = _extract_caller_rate_key(client_ip, raw)
-            if caller_key is not None and not caller_limiter.is_allowed(caller_key):
+            client_ip = request.client.host if request.client else "unknown"
+            if not ip_limiter.is_allowed(f"ip:{client_ip}"):
                 return JSONResponse(
                     {
                         "ok": False,
                         "error": {
                             "code": "invalid_request",
-                            "message": f"Rate limit exceeded. Maximum {caller_limiter.requests_per_minute} requests per minute.",
+                            "message": f"Rate limit exceeded. Maximum {ip_limiter.requests_per_minute} requests per minute per IP.",
                         },
                     },
                     status_code=200,
                 )
 
+            if path.startswith("/tools/"):
+                caller_key = _extract_caller_rate_key(client_ip, raw)
+                if caller_key is not None and not caller_limiter.is_allowed(caller_key):
+                    return JSONResponse(
+                        {
+                            "ok": False,
+                            "error": {
+                                "code": "invalid_request",
+                                "message": f"Rate limit exceeded. Maximum {caller_limiter.requests_per_minute} requests per minute.",
+                            },
+                        },
+                        status_code=200,
+                    )
+
         return await call_next(request)
 
     if OBSERVABILITY_AVAILABLE:
         application.add_middleware(ObservabilityMiddleware, logger=logger)
-        application.include_router(create_health_router(get_store))
+        application.include_router(
+            create_health_router(
+                get_store,
+                get_limits=lambda: {
+                    "caller_per_minute": caller_limiter.requests_per_minute,
+                    "ip_per_minute": ip_limiter.requests_per_minute,
+                    "max_body_bytes": MAX_BODY_BYTES,
+                },
+            )
+        )
+
+    def _resolve_index_html() -> Path:
+        if config.has_unsafe_path_input(config.STATIC_DIR):
+            raise ValueError(f"Unsafe path traversal in STATIC_DIR: {config.STATIC_DIR}")
+        static_root = Path(config.STATIC_DIR).resolve()
+        index_path = (static_root / "index.html").resolve()
+        if not index_path.is_relative_to(static_root) or not index_path.is_file():
+            raise HTTPException(404, "UI assets not found")
+        return index_path
+
+    # Fail fast on misconfigured traversal path at app startup while avoiding unused /static mounts.
+    if config.has_unsafe_path_input(config.STATIC_DIR):
+        raise ValueError(f"Path traversal attempt detected in STATIC_DIR: {config.STATIC_DIR}")
+
+    @application.get("/", response_class=FileResponse)
+    async def root() -> FileResponse:
+        """Interactive 3D/2D System Explorer & Live API Console UI."""
+        return FileResponse(
+            _resolve_index_html(),
+            media_type="text/html; charset=utf-8",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @application.get("/tools")
     def list_tools() -> list[dict[str, Any]]:

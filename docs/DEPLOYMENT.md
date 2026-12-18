@@ -84,8 +84,9 @@ spec:
 | `ALCOVIA_DATA_DIR` | `./data` | Fixture JSON directory (validated against `..` and `\x00`) |
 | `ALCOVIA_ACTIONS_LOG` | `./actions_log.jsonl` | Append-only write-ahead JSONL audit log path |
 | `ALCOVIA_MAX_BODY_BYTES` | `1000000` | Max streamed request body size in bytes |
-| `ALCOVIA_RATE_LIMIT_PER_MINUTE` | `60` | Sliding-window limit per `(client_ip, role, caller_id)` on `/tools/*` |
-| `ALCOVIA_IP_RATE_LIMIT_PER_MINUTE` | `600` | Global per-IP sliding-window ceiling (defeats `caller_id` spoofing) |
+| `ALCOVIA_RATE_LIMIT_PER_MINUTE` | `600` | Sliding-window limit per `(client_ip, role, caller_id)` on `POST /tools/*` |
+| `ALCOVIA_IP_RATE_LIMIT_PER_MINUTE` | `6000` | Global per-IP sliding-window ceiling on write methods (`POST`/`PUT`/`PATCH`) |
+| `ALCOVIA_REPLAY_ON_START` | `false` | Set `1`/`true`/`yes` to replay existing `actions_log.jsonl` on startup instead of resetting clean |
 | `ALCOVIA_RESET_TOKEN` | `""` (disabled) | Optional shared secret required in `X-Reset-Token` header on `POST /reset` |
 | `LOG_LEVEL` | `INFO` | Structured JSON log level |
 

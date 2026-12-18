@@ -55,7 +55,12 @@ def _args_digest(args: dict[str, Any]) -> str:
 
 
 class Store:
-    def __init__(self, data_dir: str | Path | None = None, actions_log: str | Path | None = None):
+    def __init__(
+        self,
+        data_dir: str | Path | None = None,
+        actions_log: str | Path | None = None,
+        replay_on_start: bool = False,
+    ):
         raw_data_dir = config.DATA_DIR if data_dir is None else data_dir
         raw_actions_log = config.ACTIONS_LOG if actions_log is None else actions_log
 
@@ -67,7 +72,10 @@ class Store:
         self.data_dir = Path(raw_data_dir).resolve()
         self.actions_log = Path(raw_actions_log).resolve()
         self.lock = threading.RLock()
-        self.reset()
+        if replay_on_start and self.actions_log.exists() and self.actions_log.stat().st_size > 0:
+            self.replay_actions_log()
+        else:
+            self.reset()
 
     # ------------------------------------------------------------------ loading
     def _read(self, name: str) -> Any:
@@ -85,6 +93,7 @@ class Store:
         self.students = {s["student_id"]: _clean_student(s) for s in self._read("students.json")}
         self.parents = {p["parent_id"]: p for p in self._read("parents.json")}
         self.coaches = {c["coach_id"]: c for c in self._read("coaches.json")}
+        _validate_links(self.students, self.parents, self.coaches)
         self.roadmaps = {r["student_id"]: r for r in self._read("roadmaps.json")}
         self.sessions = _clean_sessions(self._read("sessions.json"), self.now)
         self.progress = _clean_progress(self._read("progress_logs.json"))
@@ -173,17 +182,19 @@ class Store:
         apply: Any,
         idempotency_key: str | None = None,
         request_args: dict[str, Any] | None = None,
+        idempotency_checked: bool = False,
     ) -> dict[str, Any] | None:
         """Write-ahead commit: append + fsync audit log first, then mutate in-memory state."""
         effective_args = args if request_args is None else request_args
         digest: str | None = None
         if idempotency_key:
             digest = _args_digest(effective_args)
-            exists, prev_result = self.check_idempotency(
-                caller.caller_id, caller.role, action, idempotency_key, effective_args
-            )
-            if exists:
-                return prev_result
+            if not idempotency_checked:
+                exists, prev_result = self.check_idempotency(
+                    caller.caller_id, caller.role, action, idempotency_key, effective_args
+                )
+                if exists:
+                    return prev_result
 
         self.log_action(
             action,
@@ -310,6 +321,36 @@ class Store:
 
 
 # ---------------------------------------------------------------------- cleaning
+def _validate_links(
+    students: dict[str, dict[str, Any]],
+    parents: dict[str, dict[str, Any]],
+    coaches: dict[str, dict[str, Any]],
+) -> None:
+    """Fail fast if students.json disagrees with parents.json or coaches.json."""
+    for pid, parent in parents.items():
+        from_parent = set(parent.get("student_ids", ()))
+        from_students = {sid for sid, s in students.items() if pid in s["parent_ids"]}
+        if from_parent != from_students:
+            raise ValueError(
+                f"Inconsistent parent links for {pid}: parents.json={sorted(from_parent)} "
+                f"vs students.json={sorted(from_students)}"
+            )
+    for cid, coach in coaches.items():
+        from_coach = set(coach.get("student_ids", ()))
+        from_students = {sid for sid, s in students.items() if s["coach_id"] == cid}
+        if from_coach != from_students:
+            raise ValueError(
+                f"Inconsistent coach links for {cid}: coaches.json={sorted(from_coach)} "
+                f"vs students.json={sorted(from_students)}"
+            )
+    for sid, student in students.items():
+        if student["coach_id"] not in coaches:
+            raise ValueError(f"Unknown coach_id {student['coach_id']!r} for student {sid}")
+        for pid in student["parent_ids"]:
+            if pid not in parents:
+                raise ValueError(f"Unknown parent_id {pid!r} for student {sid}")
+
+
 def _clean_student(s: dict[str, Any]) -> dict[str, Any]:
     s = dict(s)
     name = " ".join(s["name"].split())

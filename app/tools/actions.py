@@ -128,6 +128,7 @@ def reschedule_session(store: "Store", caller: Caller, args: dict[str, Any]) -> 
         apply,
         idempotency_key=idempotency_key,
         request_args=canonical_request,
+        idempotency_checked=bool(idempotency_key),
     )
     if cached is not None:
         return cached
@@ -198,12 +199,6 @@ def escalate_to_coach(store: "Store", caller: Caller, args: dict[str, Any]) -> d
     reason = _slug(args["reason"])
     audit_args = {"student_id": student["student_id"], "reason": reason, "summary": args["summary"]}
     idempotency_key = args.get("idempotency_key")
-    if idempotency_key:
-        exists, cached = store.check_idempotency(
-            caller.caller_id, caller.role, "escalate_to_coach", idempotency_key, audit_args
-        )
-        if exists and cached is not None:
-            return cached
 
     task = {
         "task_id": store.next_id("T", store.tasks),
@@ -278,12 +273,6 @@ def log_feedback(store: "Store", caller: Caller, args: dict[str, Any]) -> dict[s
 
     audit_args = {"student_id": student["student_id"], "text": args["text"]}
     idempotency_key = args.get("idempotency_key")
-    if idempotency_key:
-        exists, cached = store.check_idempotency(
-            caller.caller_id, caller.role, "log_feedback", idempotency_key, audit_args
-        )
-        if exists and cached is not None:
-            return cached
 
     feedback = {
         "feedback_id": store.next_id("FB", store.feedback),

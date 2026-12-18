@@ -35,6 +35,11 @@ def test_sample_call_is_reproduced_exactly(call):
         ("what happens if I miss a session", "F005"),
         ("do students get a certificate", "F023"),
         ("who can see my data", "F019"),
+        ("privacy policy", "F019"),
+        ("when do workshops happen", "F009"),
+        ("can I pay monthly or quarterly", "F014"),
+        ("pause while travelling", "F011"),
+        ("winter break in dec", "F016"),
         ("RESCHEDULE", "F017"),
     ],
 )

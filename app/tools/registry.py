@@ -128,7 +128,7 @@ def call_tool(store: "Store", name: str, body: Any) -> dict[str, Any]:
             record_tool_outcome(name, False, time.perf_counter() - start)
         return {"ok": False, "error": {"code": e.code, "message": e.message}}
     except Exception:  # a bug must never surface as a stack trace, a 500, or a half-built answer
-        logging.getLogger(__name__).exception("tool %s crashed", name)
+        logging.getLogger("alcovia").exception("tool %s crashed", name)
         if known_tool:
             record_tool_outcome(name, False, time.perf_counter() - start)
         # Only four error codes exist, so a server fault shares invalid_request; the message says it is not the caller's doing.

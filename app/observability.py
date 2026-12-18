@@ -7,8 +7,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
-from functools import wraps
-from typing import Any, TypeVar
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from prometheus_client import Counter, Gauge, Histogram, generate_latest
@@ -245,41 +244,14 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
 
 
 # ---------------------------------------------------------------------------
-# Tool Metrics Decorator
-# ---------------------------------------------------------------------------
-
-_ToolCallable = TypeVar("_ToolCallable", bound=Callable[..., dict[str, Any]])
-
-
-def track_tool_metrics(tool_name: str) -> Callable[[_ToolCallable], _ToolCallable]:
-    """Decorator to track tool execution metrics."""
-
-    def decorator(func: _ToolCallable) -> _ToolCallable:
-        @wraps(func)
-        def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
-            start = time.perf_counter()
-            try:
-                result = func(*args, **kwargs)
-                status = "success" if result.get("ok") else "error"
-                TOOL_CALLS.labels(tool=tool_name, status=status).inc()
-                return result
-            except Exception:
-                TOOL_CALLS.labels(tool=tool_name, status="exception").inc()
-                raise
-            finally:
-                TOOL_LATENCY.labels(tool=tool_name).observe(time.perf_counter() - start)
-
-        return wrapper  # type: ignore[return-value]
-
-    return decorator
-
-
-# ---------------------------------------------------------------------------
 # Health Check & Metrics Router
 # ---------------------------------------------------------------------------
 
 
-def create_health_router(get_store: Callable[[], Any]) -> APIRouter:
+def create_health_router(
+    get_store: Callable[[], Any],
+    get_limits: Callable[[], dict[str, int]] | None = None,
+) -> APIRouter:
     """Create a router with Kubernetes health probes and Prometheus metrics."""
     router = APIRouter(tags=["health"])
 
@@ -300,7 +272,7 @@ def create_health_router(get_store: Callable[[], Any]) -> APIRouter:
                 raise HTTPException(503, "Store not initialized")
             if not getattr(current_store, "sessions", None):
                 raise HTTPException(503, "Sessions not loaded")
-            return {
+            payload: dict[str, Any] = {
                 "status": "ready",
                 "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                 "checks": {
@@ -309,6 +281,9 @@ def create_health_router(get_store: Callable[[], Any]) -> APIRouter:
                     "faqs_loaded": len(current_store.faqs) > 0,
                 },
             }
+            if get_limits is not None:
+                payload["limits"] = get_limits()
+            return payload
         except HTTPException:
             raise
         except Exception as exc:

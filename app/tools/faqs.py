@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 STOPWORDS = set(
     """a an and are as at be but by can could do does for from get go has have how i if in is it its
 me my of on or our please should so tell that the their there this to us was we what when where which who why
-will with would you your about any he his him she her they them son daughter back""".split()
+will with would you your about any he his him she her they them son daughter child kid back policy""".split()
 )
 # Words people use for the same thing as an FAQ's wording. Only genuine equivalents belong here.
 SYNONYMS = {
@@ -30,7 +30,16 @@ SYNONYMS = {
     "reimbursement": "refund",
     "money": "refund",
     "see": "visible",
+    "held": "happen",
+    "pay": "payment",
+    "paying": "payment",
+    "paid": "payment",
+    "travelling": "travel",
+    "traveling": "travel",
+    "dec": "december",
+    "jan": "january",
 }
+_GENERIC_CATEGORIES = frozenset({"general", "internal", "sessions"})
 MAX_RESULTS = 3
 
 
@@ -55,7 +64,15 @@ def search(faqs: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:
     wanted = tokens(query)
     if not wanted:
         raise invalid("The query has no searchable words. Ask the user what they want to know.")
-    docs = [(f, tokens(f["question"]), tokens(f["answer"])) for f in faqs]
+    docs = [
+        (
+            f,
+            tokens(f["question"])
+            | (tokens(f["category"]) if f.get("category") not in _GENERIC_CATEGORIES else set()),
+            tokens(f["answer"]),
+        )
+        for f in faqs
+    ]
     idf = {
         t: math.log(1 + len(docs) / (1 + sum(t in q or t in a for _, q, a in docs))) for t in wanted
     }
