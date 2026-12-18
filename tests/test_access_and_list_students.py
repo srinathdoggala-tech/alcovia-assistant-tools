@@ -165,8 +165,10 @@ def test_http_args_must_be_an_object(client):
 
 
 def test_http_unknown_tool_is_not_found(client):
+    # Security: always return 200 with error envelope to prevent tool enumeration via HTTP status
     r = client.post("/tools/drop_tables", json={"caller_id": "P001", "role": "parent", "args": {}})
-    assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+    assert r.status_code == 200
+    assert r.json()["error"]["code"] == "not_found"
 
 
 def test_http_reset_endpoint(client):

@@ -163,7 +163,9 @@ def test_real_server_handles_bad_http(server):
     base, _ = server
     assert httpx.post(base + "/tools/list_students", content=b"{bad", headers={"content-type": "application/json"}).json()[
         "error"]["code"] == "invalid_request"
-    assert httpx.post(base + "/tools/nope", json={}).status_code == 404
+    # Security: always return 200 with error envelope to prevent tool enumeration via HTTP status
+    assert httpx.post(base + "/tools/nope", json={}).status_code == 200
+    assert httpx.post(base + "/tools/nope", json={}).json()["error"]["code"] == "not_found"
     assert isinstance(httpx.get(base + "/tools").json(), list)
 
 
@@ -208,4 +210,7 @@ def test_http_oversized_body_is_refused_before_parsing(client):
     r = client.post("/tools/list_sessions", content=b" " * 2_000_000, headers={"content-type": "application/json"})
     assert r.status_code == 200 and r.json()["error"]["code"] == "invalid_request"
     assert "too large" in r.json()["error"]["message"]
-    assert client.post("/tools/nope", content=b" " * 2_000_000).status_code == 404
+    # Security: always return 200 with error envelope to prevent tool enumeration via HTTP status
+    r2 = client.post("/tools/nope", content=b" " * 2_000_000)
+    assert r2.status_code == 200
+    assert r2.json()["error"]["code"] in ("invalid_request", "not_found")

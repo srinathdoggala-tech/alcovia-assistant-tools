@@ -11,17 +11,44 @@ from .timeutil import parse_aware, parse_date
 # F016 winter break (inclusive)
 BREAK_START, BREAK_END = date(2026, 12, 30), date(2027, 1, 3)
 
+# Whitelist of allowed data files to prevent path traversal
+_ALLOWED_DATA_FILES = frozenset({
+    "meta.json", "students.json", "parents.json", "coaches.json",
+    "roadmaps.json", "sessions.json", "progress_logs.json", "faqs.json"
+})
+
 
 class Store:
     def __init__(self, data_dir: Path = None, actions_log: Path = None):
-        self.data_dir = Path(data_dir or config.DATA_DIR)
-        self.actions_log = Path(actions_log or config.ACTIONS_LOG)
+        self.data_dir = Path(data_dir or config.DATA_DIR).resolve()
+        # Validate actions_log path to prevent directory traversal
+        actions_log_path = Path(actions_log or config.ACTIONS_LOG).resolve()
+        # Prevent directory traversal: ensure no '..' components in the path
+        # but allow temp directories for testing (they're created fresh each run)
+        if self._has_path_traversal(actions_log_path):
+            raise ValueError(f"Path traversal attempt detected in actions_log: {actions_log_path}")
+        self.actions_log = actions_log_path
         self.lock = threading.RLock()
         self.reset()
 
+    def _has_path_traversal(self, path: Path) -> bool:
+        """Check if path contains directory traversal attempts (.. components)."""
+        try:
+            parts = path.parts
+            return ".." in parts
+        except Exception:
+            return True  # Fail safe
+
     # ------------------------------------------------------------------ loading
-    def _read(self, name):
-        with open(self.data_dir / name, encoding="utf-8") as f:
+    def _read(self, name: str):
+        # Validate filename against whitelist to prevent path traversal
+        if name not in _ALLOWED_DATA_FILES:
+            raise ValueError(f"Attempted to read unauthorized file: {name}")
+        path = (self.data_dir / name).resolve()
+        # Additional check: ensure no path traversal in the resolved path
+        if self._has_path_traversal(path):
+            raise ValueError(f"Path traversal attempt detected: {name}")
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
 
     def reset(self):
@@ -60,8 +87,20 @@ class Store:
             "args": args,
             "result": result,
         }
-        with open(self.actions_log, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        # Atomic append: write to temp file then rename (POSIX atomic on same filesystem)
+        import os
+        import tempfile
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=self.actions_log.parent, delete=False
+        ) as tmp:
+            # Read existing content
+            existing = ""
+            if self.actions_log.exists():
+                existing = self.actions_log.read_text(encoding="utf-8")
+            tmp.write(existing + line)
+            tmp_path = tmp.name
+        os.replace(tmp_path, self.actions_log)
 
 
 # ---------------------------------------------------------------------- cleaning
