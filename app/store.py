@@ -234,7 +234,9 @@ class Store:
         if idempotency_key is not None and args_digest is not None:
             record["idempotency"] = {"key": idempotency_key, "digest": args_digest}
         payload = (json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
-        with self.actions_log.open("ab", buffering=0) as handle:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+        fd = os.open(self.actions_log, flags, 0o600)
+        with os.fdopen(fd, "ab", buffering=0) as handle:
             offset = handle.tell()
             try:
                 written = handle.write(payload)

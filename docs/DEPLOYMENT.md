@@ -112,6 +112,6 @@ ruff check .
 ruff format --check .
 mypy app/
 pytest -q
-# Mutation testing uses POSIX os.fork (run inside Linux/WSL/Docker on Windows):
-docker run --rm -v ${PWD}:/work -w /work python:3.11-slim bash -c "pip install -e '.[dev]' mutmut && mutmut run && mutmut results"
+# Optional mutation testing (POSIX os.fork; run inside Linux/WSL/Docker on Windows):
+docker run --rm -v ${PWD}:/work -w /work python:3.11-slim bash -c "pip install -e '.[dev]' mutmut && mutmut run --paths-to-mutate=app/ && mutmut results"
 ```

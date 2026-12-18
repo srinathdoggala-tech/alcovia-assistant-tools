@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "alcovia-tools"
 version = "0.1.0"
-description = "Alcovia SDE Intern take-home: 8 tools + 3 endpoints for AI assistant tool layer"
+description = "Alcovia SDE Intern take-home: 8 permission-checked AI assistant tools, observability probes, and live explorer UI"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -51,9 +51,3 @@ ignore_missing_imports = true
 addopts = "-q"
 testpaths = ["tests"]
 pythonpath = ["."]
-
-[tool.mutmut]
-source_paths = ["app/"]
-backup = false
-runner = "python -m pytest -x -q"
-pytest_add_cli_args_test_selection = ["tests/"]
