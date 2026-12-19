@@ -1,7 +1,7 @@
 # Alcovia Assistant Tool Layer
 
 [![CI](https://github.com/srinathdoggala-tech/alcovia-assistant-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/srinathdoggala-tech/alcovia-assistant-tools/actions/workflows/ci.yml)
-**Live Demo:** https://alcovia-assistant-tools-am0z.onrender.com (Interactive UI) · [Swagger `/docs`](https://alcovia-assistant-tools-am0z.onrender.com/docs) · [`/health/ready`](https://alcovia-assistant-tools-am0z.onrender.com/health/ready)
+**Live Demo:** https://alcovia-assistant-tools-am0z.onrender.com (Interactive UI; free tier may take ~30–50s to wake on first load) · [Swagger `/docs`](https://alcovia-assistant-tools-am0z.onrender.com/docs) · [`/health/ready`](https://alcovia-assistant-tools-am0z.onrender.com/health/ready)
 
 HTTP tool layer implementing the 8 permission-checked tools, strict privacy filtering, scheduling policy enforcement, write-ahead audit logging, and runtime observability for the Alcovia AI assistant.
 
@@ -9,7 +9,7 @@ HTTP tool layer implementing the 8 permission-checked tools, strict privacy filt
 
 ```bash
 python -m venv .venv
-.venv/Scripts/activate        # Windows (or: source .venv/bin/activate on Linux/macOS)
+.venv\Scripts\Activate.ps1    # PowerShell (or: source .venv/bin/activate on Linux/macOS/Git Bash)
 pip install -e ".[dev]"
 python -m app                 # Starts FastAPI/Uvicorn on http://0.0.0.0:8000
 ```
